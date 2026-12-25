@@ -74,16 +74,50 @@ export const ARTICLE_CARD_SELECT = {
   }
 } as const;
 
+// Resilient retry helper for transient Neon scale-to-zero cold-start errors
+function isTransientDbError(error: any): boolean {
+  const name = String(error?.name || '');
+  const code = String(error?.code || error?.errorCode || '');
+  const message = String(error?.message || '');
+  return (
+    name === 'PrismaClientInitializationError' ||
+    code === 'P1001' ||
+    code === 'P1017' ||
+    message.includes("Can't reach database server") ||
+    message.includes('Connection closed')
+  );
+}
+
+async function withDbRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries && isTransientDbError(error)) {
+        const delayMs = 1000 * (attempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError;
+}
+
 // Helper to get raw settings with minimal projection, excluding secrets and heavy PREVIEW_* drafts
 async function fetchSettings() {
-  const settingsDb = await prisma.setting.findMany({
-    where: {
-      NOT: {
-        key: { startsWith: 'PREVIEW_' },
+  const settingsDb = await withDbRetry(() =>
+    prisma.setting.findMany({
+      where: {
+        NOT: {
+          key: { startsWith: 'PREVIEW_' },
+        },
       },
-    },
-    select: { key: true, value: true },
-  });
+      select: { key: true, value: true },
+    })
+  );
   return settingsDb
     .filter((s) => !HIDDEN_SETTING_KEYS.has(s.key) && !s.key.startsWith('PREVIEW_'))
     .reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
@@ -230,7 +264,7 @@ export const getCachedLatestProducts = unstable_cache(
 
 // Caching categories tree (Minimal projection)
 export const getCachedCategoriesTree = unstable_cache(
-  async () => prisma.category.findMany({
+  async () => withDbRetry(() => prisma.category.findMany({
     where: { parentId: null },
     select: {
       id: true,
@@ -245,7 +279,7 @@ export const getCachedCategoriesTree = unstable_cache(
       }
     },
     orderBy: { name: 'asc' }
-  }),
+  })),
   ['categories-tree'],
   { tags: ['categories'], revalidate: PUBLIC_CACHE_TTL }
 );
@@ -287,21 +321,21 @@ export const getCachedCategoryBySlug = async (rawSlug: string) => {
 
 // Caching global product counts for layout badges
 export const getCachedProductCounts = unstable_cache(
-  async () => {
+  async () => withDbRetry(async () => {
     const [newCount, hotCount, saleCount] = await Promise.all([
       prisma.product.count({ where: { isDeleted: false } }),
       prisma.product.count({ where: { isDeleted: false, orderItems: { some: {} } } }),
       prisma.product.count({ where: { isDeleted: false, compareAtPrice: { not: null } } })
     ]);
     return { newCount, hotCount, saleCount };
-  },
+  }),
   ['layout-product-counts'],
   { tags: ['products'], revalidate: PUBLIC_CACHE_TTL }
 );
 
 // Anti-CPU: Caching shop filter metadata (categories, brands, price range)
 export const getCachedShopFilterMetadata = unstable_cache(
-  async () => {
+  async () => withDbRetry(async () => {
     const [allCategories, allBrands, priceAgg] = await Promise.all([
       prisma.category.findMany({
         select: {
@@ -339,7 +373,7 @@ export const getCachedShopFilterMetadata = unstable_cache(
       globalMinPrice: Math.floor(priceAgg._min?.price || 0),
       globalMaxPrice: Math.ceil(priceAgg._max?.price || 1000)
     };
-  },
+  }),
   ['shop-filter-metadata'],
   { tags: ['categories', 'brands', 'products'], revalidate: PUBLIC_CACHE_TTL }
 );
@@ -468,15 +502,17 @@ export const getCachedShopProducts = async (input: ShopQueryInput) => {
 export const getCachedSaleProducts = unstable_cache(
   async (limit: number = 30) => {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 30), 60);
-    const items = await prisma.product.findMany({
-      where: {
-        isDeleted: false,
-        compareAtPrice: { not: null }
-      },
-      select: PRODUCT_CARD_SELECT,
-      orderBy: { updatedAt: 'desc' },
-      take: safeLimit
-    });
+    const items = await withDbRetry(() =>
+      prisma.product.findMany({
+        where: {
+          isDeleted: false,
+          compareAtPrice: { not: null }
+        },
+        select: PRODUCT_CARD_SELECT,
+        orderBy: { updatedAt: 'desc' },
+        take: safeLimit
+      })
+    );
     return trimProductCardImages(items);
   },
   ['cached-sale-products'],
@@ -487,12 +523,14 @@ export const getCachedSaleProducts = unstable_cache(
 export const getCachedNewArrivals = unstable_cache(
   async (limit: number = 24) => {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 24), 60);
-    const items = await prisma.product.findMany({
-      where: { isDeleted: false },
-      select: PRODUCT_CARD_SELECT,
-      orderBy: { createdAt: 'desc' },
-      take: safeLimit
-    });
+    const items = await withDbRetry(() =>
+      prisma.product.findMany({
+        where: { isDeleted: false },
+        select: PRODUCT_CARD_SELECT,
+        orderBy: { createdAt: 'desc' },
+        take: safeLimit
+      })
+    );
     return trimProductCardImages(items);
   },
   ['cached-new-arrivals'],
@@ -503,16 +541,18 @@ export const getCachedNewArrivals = unstable_cache(
 export const getCachedHotProducts = unstable_cache(
   async (limit: number = 30) => {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 30), 60);
-    const items = await prisma.product.findMany({
-      where: { isDeleted: false },
-      select: PRODUCT_CARD_SELECT,
-      orderBy: {
-        orderItems: {
-          _count: 'desc'
-        }
-      },
-      take: safeLimit
-    });
+    const items = await withDbRetry(() =>
+      prisma.product.findMany({
+        where: { isDeleted: false },
+        select: PRODUCT_CARD_SELECT,
+        orderBy: {
+          orderItems: {
+            _count: 'desc'
+          }
+        },
+        take: safeLimit
+      })
+    );
     return trimProductCardImages(items);
   },
   ['cached-hot-products'],
@@ -521,11 +561,11 @@ export const getCachedHotProducts = unstable_cache(
 
 // Caching blog articles listing
 export const getCachedBlogArticles = unstable_cache(
-  async () => prisma.article.findMany({
+  async () => withDbRetry(() => prisma.article.findMany({
     where: { isPublished: true },
     select: ARTICLE_CARD_SELECT,
     orderBy: { createdAt: 'desc' }
-  }),
+  })),
   ['cached-blog-articles'],
   { tags: ['articles'], revalidate: PUBLIC_CACHE_TTL }
 );
@@ -660,7 +700,7 @@ export const getCachedRssArticles = unstable_cache(
 
 // Caching sitemap data (24h)
 export const getCachedSitemapData = unstable_cache(
-  async () => {
+  async () => withDbRetry(async () => {
     const [products, articles, categories, pages] = await Promise.all([
       prisma.product.findMany({
         where: { isDeleted: false, price: { gt: 0 } },
@@ -689,7 +729,7 @@ export const getCachedSitemapData = unstable_cache(
       categories,
       pages,
     };
-  },
+  }),
   ['sitemap-data'],
   { tags: ['products', 'articles', 'categories', 'pages'], revalidate: PUBLIC_CACHE_TTL }
 );
