@@ -1,6 +1,5 @@
 import prisma from '@/lib/prisma';
 import { NotificationType } from '@prisma/client';
-import { revalidatePath } from 'next/cache';
 
 /**
  * Internal (server-only) helper to create a notification.
@@ -24,7 +23,7 @@ export async function createNotification({
   message: string;
   link?: string;
 }) {
-  const notification = await prisma.notification.create({
+  return prisma.notification.create({
     data: {
       userId,
       guestId,
@@ -34,12 +33,4 @@ export async function createNotification({
       link,
     }
   });
-
-  if (isAdmin) {
-    revalidatePath('/admin');
-  } else {
-    revalidatePath('/');
-  }
-
-  return notification;
 }

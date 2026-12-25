@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { getTranslations } from 'next-intl/server';
 
+export const revalidate = 86400; // 24 hour ISR cache
+
 const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "Gaming BM";
 
 export async function generateMetadata() {

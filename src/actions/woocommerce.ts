@@ -332,6 +332,8 @@ export async function importWooCommerceCategories(
     }
 
     revalidatePath('/admin/categories');
+    const { updateTag } = await import('next/cache');
+    updateTag('categories');
     return { success: true, count: categoriesToImport.length };
 
   } catch (error: any) {

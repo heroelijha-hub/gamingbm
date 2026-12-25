@@ -1,20 +1,23 @@
-import prisma from '@/lib/prisma';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import ProductPageClient from '@/components/product/ProductPageClient';
 import Price from '@/components/Price';
 import ProductReviews from '@/components/product/ProductReviews';
-import { createClient } from '@/utils/supabase/server';
 import { getTranslations } from 'next-intl/server';
 import { safeJsonLd } from '@/lib/security';
 
 import { Metadata } from 'next';
 import { SITE_URL } from '@/lib/site';
 
-import { getCachedProductBySlug, getCachedSettings, getCachedRelatedProducts } from '@/lib/cache';
+import {
+  getCachedProductBySlug,
+  getCachedSettings,
+  getCachedRelatedProducts,
+  getCachedDeLowestShippingRate,
+} from '@/lib/cache';
 import Image from "next/image";
 
-export const revalidate = 3600; // 1 hour ISR cache
+export const revalidate = 86400; // 24 hour ISR cache
 
 function cleanSeoText(text: string | null | undefined): string {
   if (!text) return '';
@@ -42,7 +45,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   }
 
   const primaryImage = product.images && product.images.length > 0 ? product.images[0] : undefined;
-  
+
   const rawDesc = cleanSeoText(product.metaDescription) || cleanSeoText(product.shortDescription) || cleanSeoText(product.description);
   const fallbackDesc = `${product.title} günstig kaufen bei ${storeName}. Top-Preise, schneller Versand in Deutschland und 30 Tage Rückgaberecht.`;
   const description = rawDesc.length >= 25 ? (rawDesc.length > 155 ? `${rawDesc.substring(0, 152)}...` : rawDesc) : fallbackDesc;
@@ -97,17 +100,8 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const categoryIds = (product as any).categories?.map((c: any) => c.id) || [];
   const relatedProducts = await getCachedRelatedProducts(categoryIds, product.id);
 
-  // Lowest shipping rate for DE (default)
-  const deZone = await prisma.shippingZone.findFirst({
-    where: { name: 'DE', isActive: true },
-    include: { methods: { where: { isActive: true }, orderBy: { rate: 'asc' } } }
-  });
-  const lowestShippingRate = deZone?.methods?.[0]?.rate ?? 0;
-
-  // Check if logged in
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const isLoggedIn = !!user;
+  // Lowest shipping rate for DE (cached 24h)
+  const lowestShippingRate = await getCachedDeLowestShippingRate();
 
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || 'My Store';
 
@@ -291,7 +285,6 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
             productTitle={product.title}
             reviews={(product as any).reviews || []}
             description={product.description}
-            isLoggedIn={isLoggedIn}
           />
 
           {/* Related Products Section */}

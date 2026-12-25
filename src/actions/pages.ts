@@ -1,8 +1,9 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, updateTag } from 'next/cache';
 import prisma from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { getCachedPageBySlug } from '@/lib/cache';
 
 export async function getPages() {
   await requireAdmin();
@@ -34,9 +35,7 @@ export async function getPage(id: string) {
 export async function getPageBySlug(slug: string) {
   try {
     if (!slug || typeof slug !== 'string') return { success: true, data: null };
-    const page = await prisma.page.findUnique({
-      where: { slug }
-    });
+    const page = await getCachedPageBySlug(slug);
     if (!page || !page.isPublished) return { success: true, data: null };
     return { success: true, data: page };
   } catch (error: any) {
@@ -71,6 +70,8 @@ export async function createPage(data: {
     });
     revalidatePath('/admin/pages');
     revalidatePath(`/${data.slug}`);
+    updateTag('pages');
+    updateTag(`page-${data.slug}`);
     return { success: true, data: newPage };
   } catch (error: any) {
     console.error("Error creating page:", error);
@@ -95,8 +96,10 @@ export async function updatePage(id: string, data: {
       data
     });
     revalidatePath('/admin/pages');
+    updateTag('pages');
     if (page.slug) {
       revalidatePath(`/${page.slug}`);
+      updateTag(`page-${page.slug}`);
     }
     return { success: true, data: page };
   } catch (error: any) {
@@ -112,8 +115,10 @@ export async function deletePage(id: string) {
       where: { id }
     });
     revalidatePath('/admin/pages');
+    updateTag('pages');
     if (page.slug) {
       revalidatePath(`/${page.slug}`);
+      updateTag(`page-${page.slug}`);
     }
     return { success: true };
   } catch (error: any) {

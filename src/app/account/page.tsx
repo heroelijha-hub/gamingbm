@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { createClient } from '@/utils/supabase/server';
+import { getCurrentUser } from '@/lib/auth';
 import { redirect } from 'next/navigation';
 import LogoutLink from '@/components/auth/LogoutLink';
 import { getTranslations } from 'next-intl/server';
@@ -16,8 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function AccountDashboard() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
 
   if (!user) {
     redirect('/login');
@@ -25,8 +24,7 @@ export default async function AccountDashboard() {
 
   const t = await getTranslations('Account');
 
-  // Get username from user metadata if it exists, otherwise use email
-  const username = user.user_metadata?.username || user.email?.split('@')[0] || "Customer";
+  const username = user.displayName || user.firstName || user.email.split('@')[0] || "Customer";
 
   return (
     <div className="bg-white p-6 md:p-8 rounded-lg shadow-sm border border-gray-100 h-full">

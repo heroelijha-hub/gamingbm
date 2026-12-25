@@ -1,5 +1,5 @@
 import prisma from '@/lib/prisma';
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getTranslations, getLocale } from 'next-intl/server';
@@ -8,8 +8,7 @@ import Price from '@/components/Price';
 export const dynamic = 'force-dynamic';
 
 export default async function OrdersPage() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
   
   const t = await getTranslations('AccountOrders');
   const locale = await getLocale();
@@ -36,12 +35,12 @@ export default async function OrdersPage() {
     CANCELLED: 'bg-red-100 text-red-800'
   };
 
-  if (!user) {
+  if (!session) {
     redirect('/login');
   }
 
   const dbUser = await prisma.user.findUnique({
-    where: { email: user.email! }
+    where: { id: session.userId }
   });
 
   if (!dbUser) {

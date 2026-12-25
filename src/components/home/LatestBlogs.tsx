@@ -1,32 +1,11 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import prisma from '@/lib/prisma';
 import { getTranslations, getLocale } from 'next-intl/server';
-import { getCachedSettings, ARTICLE_CARD_SELECT } from '@/lib/cache';
+import { getCachedSettings, getCachedHomepageBlogs } from '@/lib/cache';
 
 export default async function LatestBlogs({ config }: { config?: any }) {
   const displayMode = config?.displayMode || 'DATE_DESC';
-  let articles: any[] = [];
-
-  if (displayMode === 'MANUAL' && config?.manualIds) {
-    const ids = config.manualIds.split(',').map((id: string) => id.trim()).filter(Boolean);
-    if (ids.length > 0) {
-      // Pour respecter l'ordre des ids, on fetch puis on trie en JS, ou on utilise IN
-      const fetched = await prisma.article.findMany({
-        where: { id: { in: ids }, isPublished: true },
-        select: ARTICLE_CARD_SELECT
-      });
-      // Reorder according to manual order
-      articles = ids.map((id: string) => fetched.find(a => a.id === id)).filter(Boolean);
-    }
-  } else {
-    articles = await prisma.article.findMany({
-      where: { isPublished: true },
-      orderBy: { createdAt: displayMode === 'DATE_ASC' ? 'asc' : 'desc' },
-      take: 4,
-      select: ARTICLE_CARD_SELECT
-    });
-  }
+  const articles = await getCachedHomepageBlogs(displayMode, config?.manualIds || '');
 
   if (articles.length === 0) return null;
 

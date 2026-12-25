@@ -1,10 +1,13 @@
 'use server';
 
 import crypto from 'crypto';
-import { createClient } from '@/utils/supabase/server';
 import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
+import { hashPassword, verifyPassword } from '@/lib/password';
+import { clearSessionCookie, getSession, setSessionCookie } from '@/lib/session';
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function loginUser(formData: FormData) {
   const ip = await getClientIp();
@@ -17,56 +20,19 @@ export async function loginUser(formData: FormData) {
   const password = String(formData.get('password') || '');
 
   if (!email || !password) {
-    return { error: 'L\'email et le mot de passe sont requis.' };
+    return { error: "L'email et le mot de passe sont requis." };
   }
 
-  const supabase = await createClient();
-
-  const { data: signInData, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
+  const user = await prisma.user.findUnique({
+    where: { email },
   });
 
-  if (error || !signInData.user) {
+  if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
     return { error: 'Identifiants incorrects.' };
   }
 
-  // Once authenticated with verified password/email:
-  // Link prior guest orders if a guest customer record with this email exists in Prisma
-  try {
-    const existingUser = await prisma.user.findUnique({
-      where: { email: signInData.user.email || email }
-    });
-
-    if (!existingUser) {
-      await prisma.user.create({
-        data: {
-          id: signInData.user.id,
-          email: signInData.user.email || email,
-          role: 'CUSTOMER'
-        }
-      });
-    } else if (existingUser.id !== signInData.user.id && existingUser.role !== 'ADMIN' && Boolean(signInData.user.email_confirmed_at)) {
-      // Safe transaction after verified credentials: link guest orders to registered account
-      await prisma.$transaction([
-        prisma.order.updateMany({ where: { userId: existingUser.id }, data: { userId: signInData.user.id } }),
-        prisma.review.updateMany({ where: { userId: existingUser.id }, data: { userId: signInData.user.id } }),
-        prisma.notification.updateMany({ where: { userId: existingUser.id }, data: { userId: signInData.user.id } }),
-        prisma.user.delete({ where: { id: existingUser.id } }),
-        prisma.user.create({
-          data: {
-            id: signInData.user.id,
-            email: signInData.user.email || email,
-            role: 'CUSTOMER'
-          }
-        })
-      ]);
-    }
-  } catch (e) {
-    console.error("[Login] Error syncing guest orders on verified login:", e);
-  }
-
-  revalidatePath('/', 'layout');
+  await setSessionCookie(user.id, user.email, user.role);
+  revalidatePath('/account', 'layout');
   return { success: true };
 }
 
@@ -77,7 +43,7 @@ export async function registerUser(formData: FormData) {
     return { error: 'Trop de tentatives d’inscription. Veuillez patienter plus tard.' };
   }
 
-  const username = String(formData.get('username') || '').trim();
+  const username = String(formData.get('username') || '').trim().slice(0, 100);
   const email = String(formData.get('email') || '').trim().toLowerCase();
   const password = String(formData.get('password') || '');
 
@@ -85,69 +51,48 @@ export async function registerUser(formData: FormData) {
     return { error: 'Tous les champs sont requis.' };
   }
 
+  if (!EMAIL_REGEX.test(email) || email.length > 254) {
+    return { error: 'Adresse e-mail invalide.' };
+  }
+
   if (password.length < 8) {
     return { error: 'Le mot de passe doit comporter au moins 8 caractères.' };
   }
 
-  const supabase = await createClient();
-
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        username: username,
-      }
-    }
+  const existingUser = await prisma.user.findUnique({
+    where: { email },
   });
 
-  if (error) {
-    console.warn('[Register] Supabase signup error:', error.message);
-    // Generic sanitized error to avoid account enumeration
-    if (error.message.toLowerCase().includes('already registered')) {
-      return { error: 'Un compte existe déjà avec cette adresse e-mail ou les données sont invalides.' };
-    }
-    return { error: 'Erreur lors de l’inscription. Veuillez vérifier vos informations.' };
+  if (existingUser && (existingUser.passwordHash || existingUser.role === 'ADMIN')) {
+    return { error: 'Un compte existe déjà avec cette adresse e-mail ou les données sont invalides.' };
   }
 
-  if (data.user) {
-    try {
-      const existingUser = await prisma.user.findUnique({
-        where: { email: data.user.email || email }
+  const passwordHash = hashPassword(password);
+  const user = existingUser
+    ? await prisma.user.update({
+        where: { id: existingUser.id },
+        data: {
+          passwordHash,
+          displayName: username,
+        },
+      })
+    : await prisma.user.create({
+        data: {
+          email,
+          passwordHash,
+          displayName: username,
+          role: 'CUSTOMER',
+        },
       });
 
-      if (!existingUser) {
-        await prisma.user.create({
-          data: {
-            id: data.user.id,
-            email: data.user.email || email,
-            role: 'CUSTOMER'
-          }
-        });
-      } else {
-        // Un compte existe déjà. Ne JAMAIS supprimer ni écraser lors de l'inscription
-        // pour empêcher tout déni de service admin ou vol de commandes invitées.
-        // La liaison sécurisée s'effectue au login vérifié.
-        console.warn(`[Register] User already exists in DB for ${email}. Deferring linking to verified login.`);
-      }
-    } catch (e) {
-      console.error("Error syncing Prisma user on signup:", e);
-    }
-  }
-
-  revalidatePath('/', 'layout');
-  
-  if (!data.session) {
-    return { success: true, message: "Inscription réussie ! Veuillez vérifier vos e-mails pour confirmer votre compte avant de vous connecter." };
-  }
-  
-  return { success: true };
+  await setSessionCookie(user.id, user.email, 'CUSTOMER');
+  revalidatePath('/account', 'layout');
+  return { success: true, message: undefined as string | undefined };
 }
 
 export async function logoutUser() {
-  const supabase = await createClient();
-  await supabase.auth.signOut({ scope: 'global' });
-  revalidatePath('/', 'layout');
+  await clearSessionCookie();
+  revalidatePath('/account', 'layout');
   return { success: true };
 }
 
@@ -165,6 +110,10 @@ export async function setupAdmin(formData: FormData) {
     return { error: 'Tous les champs sont requis.' };
   }
 
+  if (!EMAIL_REGEX.test(email) || email.length > 254) {
+    return { error: 'Adresse e-mail invalide.' };
+  }
+
   if (password.length < 12) {
     return { error: 'Le mot de passe administrateur doit comporter au moins 12 caractères.' };
   }
@@ -175,58 +124,50 @@ export async function setupAdmin(formData: FormData) {
     const expectedHash = crypto.createHash('sha256').update(expectedSetupToken).digest();
     const providedHash = crypto.createHash('sha256').update(providedToken).digest();
     if (!providedToken || !crypto.timingSafeEqual(expectedHash, providedHash)) {
-      return { error: 'Token d\'initialisation invalide ou manquant.' };
+      return { error: "Token d'initialisation invalide ou manquant." };
     }
   }
 
-  // Check that there is no existing admin before calling Supabase
   const adminCount = await prisma.user.count({ where: { role: 'ADMIN' } });
   if (adminCount > 0) {
-    return { error: 'Un administrateur existe déjà. L\'initialisation est verrouillée.' };
+    return { error: "Un administrateur existe déjà. L'initialisation est verrouillée." };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { username: 'Admin' }
-    }
-  });
-
-  if (error) {
-    console.error('[setupAdmin] Supabase error:', error.message);
-    return { error: 'Erreur lors de la création du compte administrateur.' };
-  }
-
-  if (data.user) {
-    // Re-verify inside a serializable transaction so concurrent signups cannot create multiple admins
-    try {
-      const createdUser = data.user;
-      await prisma.$transaction(async (tx) => {
+  const passwordHash = hashPassword(password);
+  let adminUser;
+  try {
+    adminUser = await prisma.$transaction(
+      async (tx) => {
         const recheckCount = await tx.user.count({ where: { role: 'ADMIN' } });
         if (recheckCount > 0) {
           throw new Error('ADMIN_ALREADY_EXISTS');
         }
-        await tx.user.upsert({
-          where: { email: createdUser.email || email },
-          update: { role: 'ADMIN', id: createdUser.id },
-          create: {
-            id: createdUser.id,
-            email: createdUser.email || email,
+        return tx.user.upsert({
+          where: { email },
+          update: {
             role: 'ADMIN',
-          }
+            passwordHash,
+            displayName: 'Admin',
+          },
+          create: {
+            email,
+            role: 'ADMIN',
+            passwordHash,
+            displayName: 'Admin',
+          },
         });
-      }, { isolationLevel: 'Serializable' });
-    } catch (txErr: any) {
-      if (txErr?.message === 'ADMIN_ALREADY_EXISTS') {
-        return { error: 'Un administrateur a déjà été configuré.' };
-      }
-      throw txErr;
+      },
+      { isolationLevel: 'Serializable' }
+    );
+  } catch (txErr: any) {
+    if (txErr?.message === 'ADMIN_ALREADY_EXISTS') {
+      return { error: 'Un administrateur a déjà été configuré.' };
     }
+    throw txErr;
   }
 
-  revalidatePath('/', 'layout');
+  await setSessionCookie(adminUser.id, adminUser.email, 'ADMIN');
+  revalidatePath('/admin', 'layout');
   return { success: true };
 }
 
@@ -241,41 +182,30 @@ export async function loginAdmin(formData: FormData) {
   const password = String(formData.get('password') || '');
 
   if (!email || !password) {
-    return { error: 'L\'email et le mot de passe sont requis.' };
+    return { error: "L'email et le mot de passe sont requis." };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (error) {
+  const user = await prisma.user.findUnique({ where: { email } });
+  if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
     return { error: 'Identifiants incorrects.' };
   }
 
-  if (data.user) {
-    const user = await prisma.user.findUnique({ where: { id: data.user.id } });
-    if (!user || user.role !== 'ADMIN') {
-      await supabase.auth.signOut({ scope: 'global' });
-      return { error: 'Accès refusé. Vous n’êtes pas administrateur.' };
-    }
+  if (user.role !== 'ADMIN') {
+    await clearSessionCookie();
+    return { error: 'Accès refusé. Vous n’êtes pas administrateur.' };
   }
 
+  await setSessionCookie(user.id, user.email, 'ADMIN');
   revalidatePath('/admin', 'layout');
   return { success: true };
 }
 
 export async function getUserRole() {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
-      if (dbUser) return dbUser.role;
-    }
+    const session = await getSession();
+    return session?.role ?? null;
   } catch (e) {
-    console.error("Error fetching user role", e);
+    console.error('Error reading user role from session cookie', e);
+    return null;
   }
-  return null;
 }

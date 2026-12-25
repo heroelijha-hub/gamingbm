@@ -36,6 +36,7 @@ export default function AdminChatClient({ initialSessions }: { initialSessions: 
   // Poll for sessions list (left sidebar)
   useEffect(() => {
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const freshSessions = await getAdminSessions();
         setSessions(freshSessions);
@@ -51,6 +52,7 @@ export default function AdminChatClient({ initialSessions }: { initialSessions: 
     if (!activeSessionId) return;
 
     const fetchMessages = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const msgs = await getAdminSessionMessages(activeSessionId);
         setMessages(msgs);

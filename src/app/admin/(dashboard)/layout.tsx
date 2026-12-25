@@ -1,14 +1,18 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import prisma from '@/lib/prisma';
-import { createClient } from '@/utils/supabase/server';
+import { getSession, clearSessionCookie } from '@/lib/session';
 import NotificationBell from '@/components/layout/NotificationBell';
 import AdminSidebarNav from '@/components/admin/AdminSidebarNav';
 import { getTranslations } from 'next-intl/server';
 import AutoLogout from '@/components/AutoLogout';
+import { getCachedSettings } from '@/lib/cache';
+import { resolveAdminLocale } from '@/i18n/messages';
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const t = await getTranslations('AdminLayout');
+  const settings = await getCachedSettings();
+  const adminLocale = resolveAdminLocale(settings);
+  const t = await getTranslations({ locale: adminLocale, namespace: 'AdminLayout' });
 
   // 1. Check if an admin exists in the database
   const adminCount = await prisma.user.count({ where: { role: 'ADMIN' } });
@@ -17,17 +21,14 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   }
 
   // 2. Check current session
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  
-  if (!user) {
+  const session = await getSession();
+  if (!session) {
     redirect('/admin/login');
   }
 
-  // 3. Verify user role
-  const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
+  // 3. Verify user role in database
+  const dbUser = await prisma.user.findUnique({ where: { id: session.userId } });
   if (!dbUser || dbUser.role !== 'ADMIN') {
-    // Optionally sign out the non-admin user
     redirect('/admin/login');
   }
 
@@ -70,11 +71,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <div className="flex items-center space-x-6">
             <NotificationBell isAdmin={true} />
             <div className="flex items-center space-x-4">
-              <span className="text-sm text-gray-500 font-medium">{user.email}</span>
+              <span className="text-sm text-gray-500 font-medium">{dbUser.email}</span>
               <form action={async () => {
               'use server';
-              const sb = await createClient();
-              await sb.auth.signOut({ scope: 'global' });
+              await clearSessionCookie();
               redirect('/');
             }}>
               <button type="submit" className="text-sm bg-red-50 text-red-600 px-3 py-1.5 rounded-md hover:bg-red-100 transition-colors font-medium">

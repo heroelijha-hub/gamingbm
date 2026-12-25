@@ -1,9 +1,8 @@
 import Link from 'next/link';
-import prisma from '@/lib/prisma';
+import { getCachedSettings } from '@/lib/cache';
 
 export default async function NotFound() {
-  const settingsDb = await prisma.setting.findMany();
-  const settings = settingsDb.reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
+  const settings = await getCachedSettings();
 
   const title = settings.NOT_FOUND_TITLE || "Seite nicht gefunden";
   const text = settings.NOT_FOUND_TEXT || "Die gesuchte Seite konnte leider nicht gefunden werden. Möglicherweise wurde sie verschoben oder gelöscht.";

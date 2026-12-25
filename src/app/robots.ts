@@ -2,6 +2,8 @@ import { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/site';
 import { getCachedSettings } from '@/lib/cache';
 
+export const revalidate = 86400; // Revalidate robots.txt every 24 hours (ISR)
+
 const DEFAULT_DISALLOW_PATHS = [
   '/admin/',
   '/admin',
@@ -24,6 +26,7 @@ const DEFAULT_DISALLOW_PATHS = [
   '/*?*q=',
   '/*?*sort=',
   '/*?*page=',
+  '/*?*filter',
   '/*?*minPrice=',
   '/*?*maxPrice=',
   '/*?*rating=',
@@ -39,19 +42,39 @@ const DEFAULT_DISALLOW_PATHS = [
   '/*?best_seller=',
   '/*?add-to-cart=',
   '/*?min_price=',
-  '/*?max_price='
+  '/*?max_price=',
 ];
 
-// Aggressive commercial scraper bots that exhaust Serverless Fluid CPU
+// AI crawlers and aggressive commercial scrapers that exhaust DB compute & egress
 const BLOCKED_SCRAPERS = [
+  'GPTBot',
+  'OAI-SearchBot',
+  'ChatGPT-User',
+  'CCBot',
+  'PerplexityBot',
+  'ClaudeBot',
+  'Bytespider',
+  'Meta-ExternalAgent',
+  'FacebookBot',
+  'Google-Extended',
+  'Applebot-Extended',
   'AhrefsBot',
   'SemrushBot',
   'DotBot',
-  'MJ12bot',
   'PetalBot',
-  'Bytespider',
+  'MJ12bot',
   'DataForSeoBot',
-  'BLEXBot'
+  'Amazonbot',
+  'BLEXBot',
+  'Barkrowler',
+  'ImagesiftBot',
+  'YandexBot',
+  'Baiduspider',
+  'Sogou',
+  'SeznamBot',
+  'Diffbot',
+  'Omgilibot',
+  'Scrapy',
 ];
 
 export default async function robots(): Promise<MetadataRoute.Robots> {
@@ -64,11 +87,18 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
   let disallowPaths: string[] = DEFAULT_DISALLOW_PATHS;
   if (settingsMap['ROBOTS_DISALLOW_PATHS']) {
     try {
-      disallowPaths = JSON.parse(settingsMap['ROBOTS_DISALLOW_PATHS']);
+      const parsed = JSON.parse(settingsMap['ROBOTS_DISALLOW_PATHS']);
+      if (Array.isArray(parsed)) {
+        disallowPaths = parsed;
+      }
     } catch {
       disallowPaths = DEFAULT_DISALLOW_PATHS;
     }
   }
+
+  // Ensure filter/pagination query params remain disallowed
+  const mandatoryDisallows = ['/*?*filter', '/*?*sort=', '/*?*page=', '/*?*rating='];
+  const mergedDisallows = Array.from(new Set([...disallowPaths, ...mandatoryDisallows]));
 
   // Parse crawl delay (optional)
   const crawlDelay = settingsMap['ROBOTS_CRAWL_DELAY']
@@ -79,14 +109,14 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
     rules: [
       {
         userAgent: BLOCKED_SCRAPERS,
-        disallow: ['/']
+        disallow: ['/'],
       },
       {
         userAgent: '*',
         allow: '/',
-        disallow: disallowPaths,
-        ...(crawlDelay && !isNaN(crawlDelay) ? { crawlDelay } : {})
-      }
+        disallow: mergedDisallows,
+        ...(crawlDelay && !isNaN(crawlDelay) ? { crawlDelay } : {}),
+      },
     ],
     sitemap: `${baseUrl}/sitemap.xml`,
   };

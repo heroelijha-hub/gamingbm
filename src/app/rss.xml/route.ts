@@ -1,20 +1,18 @@
 import { NextResponse } from 'next/server';
-import prisma from '@/lib/prisma';
-import { getCachedSettings } from '@/lib/cache';
+import { getCachedSettings, getCachedRssArticles } from '@/lib/cache';
+
+export const revalidate = 86400; // 24 hour cache
 
 export async function GET() {
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://mystore.com';
   
-  const settingsMap = await getCachedSettings();
+  const [settingsMap, articles] = await Promise.all([
+    getCachedSettings(),
+    getCachedRssArticles(),
+  ]);
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "My Store";
   const rssBeforeContent = settingsMap.RSS_BEFORE_CONTENT || '';
   const rssAfterContent = settingsMap.RSS_AFTER_CONTENT || 'Der Artikel {post_link} erschien zuerst auf {blog_link}.';
-
-  const articles = await prisma.article.findMany({
-    where: { isPublished: true },
-    orderBy: { createdAt: 'desc' },
-    take: 20
-  });
 
   const generateRssContent = (article: any) => {
     let content = article.content || article.excerpt || '';
@@ -76,7 +74,7 @@ export async function GET() {
   return new NextResponse(feed, {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 's-maxage=3600, stale-while-revalidate',
+      'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=3600',
     },
   });
 }

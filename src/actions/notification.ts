@@ -1,9 +1,8 @@
 'use server';
 
 import prisma from '@/lib/prisma';
-import { revalidatePath } from 'next/cache';
 import { requireAdmin } from '@/lib/auth';
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -13,7 +12,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-
  */
 export async function getAdminNotifications() {
   await requireAdmin();
-  return await prisma.notification.findMany({
+  return prisma.notification.findMany({
     where: {
       isAdmin: true,
     },
@@ -29,13 +28,9 @@ export async function getAdminNotifications() {
  * Verifies that the caller can only read notifications belonging to themselves.
  */
 export async function getUserNotifications(claimedUserId?: string, claimedGuestId?: string) {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
+  const effectiveUserId = session?.userId || null;
 
-  // If user is authenticated, use their verified Supabase ID
-  const effectiveUserId = user?.id || null;
-
-  // Validate guestId format if present
   const validGuestId = claimedGuestId && UUID_REGEX.test(claimedGuestId) ? claimedGuestId : null;
 
   if (!effectiveUserId && !validGuestId) {
@@ -50,7 +45,7 @@ export async function getUserNotifications(claimedUserId?: string, claimedGuestI
     orConditions.push({ guestId: validGuestId });
   }
 
-  return await prisma.notification.findMany({
+  return prisma.notification.findMany({
     where: {
       isAdmin: false,
       OR: orConditions,
@@ -64,8 +59,6 @@ export async function getUserNotifications(claimedUserId?: string, claimedGuestI
 
 /**
  * Mark a single notification as read.
- * Checks permissions so non-admins cannot mark admin notifications as read,
- * and users cannot mark others' notifications as read.
  */
 export async function markAsRead(notificationId: string) {
   if (!notificationId || !UUID_REGEX.test(notificationId)) {
@@ -78,24 +71,21 @@ export async function markAsRead(notificationId: string) {
 
   if (!notification) return;
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
 
   if (notification.isAdmin) {
-    // Only admins can mark admin notifications
     await requireAdmin();
-  } else {
-    // For user notifications, verify ownership if userId is set
-    if (notification.userId && notification.userId !== user?.id) {
-      // Allow if the caller is an admin
-      let isAdmin = false;
-      if (user) {
-        const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
-        if (dbUser?.role === 'ADMIN') isAdmin = true;
-      }
-      if (!isAdmin) {
-        throw new Error('Forbidden: You can only modify your own notifications.');
-      }
+  } else if (notification.userId && notification.userId !== session?.userId) {
+    let isAdmin = false;
+    if (session) {
+      const dbUser = await prisma.user.findUnique({
+        where: { id: session.userId },
+        select: { role: true },
+      });
+      if (dbUser?.role === 'ADMIN') isAdmin = true;
+    }
+    if (!isAdmin) {
+      throw new Error('Forbidden: You can only modify your own notifications.');
     }
   }
 
@@ -118,9 +108,8 @@ export async function markAllAsRead(isAdmin: boolean, claimedUserId?: string, cl
     return;
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const effectiveUserId = user?.id || null;
+  const session = await getSession();
+  const effectiveUserId = session?.userId || null;
   const validGuestId = claimedGuestId && UUID_REGEX.test(claimedGuestId) ? claimedGuestId : null;
 
   if (!effectiveUserId && !validGuestId) return;

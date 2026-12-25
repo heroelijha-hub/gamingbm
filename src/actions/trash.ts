@@ -2,7 +2,7 @@
 
 import prisma from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, updateTag } from 'next/cache';
 import { v2 as cloudinary } from 'cloudinary';
 
 cloudinary.config({
@@ -48,6 +48,8 @@ export async function restoreProduct(id: string) {
     revalidatePath('/admin/media');
     revalidatePath('/admin/trash');
     revalidatePath('/');
+    updateTag('products');
+    if (product.slug) updateTag(`product-${product.slug}`);
     return { success: true };
   } catch (error: any) {
     console.error('Error restoring product:', error);
@@ -84,6 +86,7 @@ export async function permanentlyDeleteProduct(id: string) {
     await prisma.product.delete({ where: { id } });
     
     revalidatePath('/admin/trash');
+    updateTag('products');
     return { success: true };
   } catch (error: any) {
     console.error('Error permanently deleting product:', error);

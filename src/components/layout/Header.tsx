@@ -106,7 +106,10 @@ export default function Header({
   const [actualUserRole, setActualUserRole] = useState<'ADMIN' | 'CUSTOMER' | null>(userRole);
   
   useEffect(() => {
-    // Always check if we need to fetch userRole
+    const cookieStr = typeof document !== 'undefined' ? document.cookie : '';
+    if (!cookieStr.includes('gbm_auth=')) {
+      return;
+    }
     getUserRole().then(role => {
       setActualUserRole(role as 'ADMIN' | 'CUSTOMER' | null);
     });

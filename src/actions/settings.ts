@@ -3,7 +3,6 @@
 import prisma from '@/lib/prisma';
 import { revalidatePath, updateTag } from 'next/cache';
 import { requireAdmin } from '@/lib/auth';
-import { createClient } from '@/utils/supabase/server';
 
 const SENSITIVE_KEYS = new Set([
   'STRIPE_SECRET_KEY',
@@ -47,18 +46,7 @@ export async function getSettings() {
     await requireAdmin();
     isAdmin = true;
   } catch {
-    try {
-      const supabase = await createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
-        if (dbUser?.role === 'ADMIN') {
-          isAdmin = true;
-        }
-      }
-    } catch {
-      isAdmin = false;
-    }
+    isAdmin = false;
   }
 
   settings.forEach(s => {

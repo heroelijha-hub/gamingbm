@@ -1,13 +1,10 @@
 import ShopPage from '@/app/shop/page';
-import prisma from '@/lib/prisma';
 import { notFound } from 'next/navigation';
 import { SITE_URL } from '@/lib/site';
 import { safeJsonLd } from '@/lib/security';
+import { getCachedCategoryBySlug } from '@/lib/cache';
 
-export const revalidate = 3600; // 1 hour ISR cache
-
-const isUuid = (str: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const resolvedParams = await params;
@@ -15,27 +12,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const rawSlug = resolvedParams.slug;
   const decodedSlug = decodeURIComponent(rawSlug);
 
-  const orConditions: any[] = [
-    { slug: decodedSlug },
-    { slug: rawSlug },
-  ];
-  if (isUuid(rawSlug)) {
-    orConditions.push({ id: rawSlug });
-  }
-
-  const category = await prisma.category.findFirst({
-    where: {
-      OR: orConditions,
-    },
-    select: {
-      id: true,
-      name: true,
-      slug: true,
-      metaTitle: true,
-      metaDescription: true,
-      metaKeywords: true,
-    }
-  });
+  const category = await getCachedCategoryBySlug(rawSlug);
 
   if (!category) {
     return {
@@ -81,27 +58,7 @@ export default async function ProductCategoryPage({
   const rawSlug = resolvedParams.slug;
   const decodedSlug = decodeURIComponent(rawSlug);
 
-  const orConditions: any[] = [
-    { slug: decodedSlug },
-    { slug: rawSlug },
-  ];
-  if (isUuid(rawSlug)) {
-    orConditions.push({ id: rawSlug });
-  }
-
-  const category = await prisma.category.findFirst({
-    where: {
-      OR: orConditions,
-    },
-    select: {
-      id: true,
-      name: true,
-      slug: true,
-      metaTitle: true,
-      metaDescription: true,
-      metaKeywords: true,
-    }
-  });
+  const category = await getCachedCategoryBySlug(rawSlug);
 
   if (!category) {
     notFound();

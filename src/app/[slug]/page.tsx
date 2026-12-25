@@ -1,17 +1,16 @@
 import { notFound } from 'next/navigation';
-import { getPageBySlug } from '@/actions/pages';
 import SafeHTML from '@/components/SafeHTML';
-import { getContactSettings } from '@/actions/contactSettings';
 import ContactPageContent from '@/components/contact/ContactPageContent';
 import { SITE_URL } from '@/lib/site';
 import { safeJsonLd } from '@/lib/security';
+import { getCachedContactSettings, getCachedPageBySlug } from '@/lib/cache';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const resolvedParams = await params;
 
-  const contactSettings = await getContactSettings();
+  const contactSettings = await getCachedContactSettings();
   if (resolvedParams.slug === contactSettings.slug) {
     return {
       title: contactSettings.title,
@@ -21,7 +20,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     };
   }
 
-  const { data: page } = await getPageBySlug(resolvedParams.slug);
+  const page = await getCachedPageBySlug(resolvedParams.slug);
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "Gaming BM";
 
   if (!page || !page.isPublished) {
@@ -59,14 +58,14 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 export default async function CustomPage({ params }: { params: Promise<{ slug: string }> }) {
   const resolvedParams = await params;
 
-  const contactSettings = await getContactSettings();
+  const contactSettings = await getCachedContactSettings();
   if (resolvedParams.slug === contactSettings.slug) {
     return <ContactPageContent />;
   }
 
-  const { data: page, success } = await getPageBySlug(resolvedParams.slug);
+  const page = await getCachedPageBySlug(resolvedParams.slug);
 
-  if (!success || !page || !page.isPublished) {
+  if (!page || !page.isPublished) {
     notFound();
   }
 

@@ -1,4 +1,4 @@
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getTranslations, getLocale } from 'next-intl/server';
@@ -6,10 +6,9 @@ import { getTranslations, getLocale } from 'next-intl/server';
 export const dynamic = 'force-dynamic';
 
 export default async function DownloadsPage() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
 
-  if (!user) {
+  if (!session) {
     redirect('/login');
   }
 

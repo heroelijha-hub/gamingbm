@@ -1,14 +1,13 @@
 import Link from 'next/link';
 import prisma from '@/lib/prisma';
 import BlogSidebar from '@/components/blog/BlogSidebar';
-import { getRecentComments } from '@/actions/blog';
 import { getTranslations, getLocale } from 'next-intl/server';
 import Image from "next/image";
 import { Metadata } from 'next';
 import { SITE_URL } from '@/lib/site';
-import { getCachedBlogArticles, ARTICLE_CARD_SELECT } from '@/lib/cache';
+import { getCachedBlogArticles, getCachedBlogSidebarData, ARTICLE_CARD_SELECT } from '@/lib/cache';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata({
   searchParams,
@@ -52,35 +51,29 @@ export default async function BlogIndexPage({
   const query = String(q || '').trim().slice(0, 100);
   const t = await getTranslations('Blog');
   const locale = await getLocale();
-  
+
   // Anti-Egress #1: Strict projection excluding heavy article HTML content
   const articles = query
     ? await prisma.article.findMany({
-        where: {
-          isPublished: true,
-          title: { contains: query, mode: 'insensitive' }
-        },
-        orderBy: { createdAt: 'desc' },
-        select: ARTICLE_CARD_SELECT
-      })
+      where: {
+        isPublished: true,
+        title: { contains: query, mode: 'insensitive' }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: ARTICLE_CARD_SELECT
+    })
     : await getCachedBlogArticles();
 
-  const recentArticles = await prisma.article.findMany({
-    where: { isPublished: true },
-    orderBy: { createdAt: 'desc' },
-    take: 5,
-    select: { id: true, title: true, slug: true }
-  });
-
-  const recentComments = await getRecentComments(5);
+  const { recentArticles, recentComments } = await getCachedBlogSidebarData();
 
   return (
     <div className="bg-gray-50 min-h-screen py-12">
       <div className="max-w-7xl mx-auto px-4 w-full">
         <h1 className="text-4xl font-bold text-gray-900 mb-8 font-sans text-center">{t('title')}</h1>
-        
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          
+
           {/* Main Content: Blog List */}
           <div className="lg:col-span-8 space-y-8">
             {articles.length === 0 ? (
@@ -92,7 +85,7 @@ export default async function BlogIndexPage({
                 <div key={article.id} className="bg-white rounded-lg border border-gray-200 overflow-hidden shadow-sm flex flex-col md:flex-row h-full md:h-64 group">
                   <div className="md:w-2/5 h-48 md:h-full bg-gray-100 flex-shrink-0 relative overflow-hidden">
                     {article.image ? (
-                       <Image width={800} height={800} src={article.image} alt={article.title} priority={index === 0} loading={index === 0 ? undefined : 'lazy'} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
+                      <Image width={800} height={800} src={article.image} alt={article.title} priority={index === 0} loading={index === 0 ? undefined : 'lazy'} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-4xl text-gray-300">📝</div>
                     )}

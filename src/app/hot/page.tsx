@@ -5,7 +5,7 @@ import { Metadata } from 'next';
 import { SITE_URL } from '@/lib/site';
 import { getCachedHotProducts } from '@/lib/cache';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata(): Promise<Metadata> {
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || 'Gaming BM';
@@ -59,12 +59,12 @@ export default async function HotProductsPage() {
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6">
             {products.map((product) => (
-              <ProductCard 
-                key={product.id} 
+              <ProductCard
+                key={product.id}
                 product={{
                   ...product,
                   discountLabel: t('hot_badge')
-                } as any} 
+                } as any}
               />
             ))}
           </div>

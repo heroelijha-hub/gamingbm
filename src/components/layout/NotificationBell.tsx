@@ -16,6 +16,7 @@ export default function NotificationBell({ isAdmin = false, userId }: Notificati
   const [isOpen, setIsOpen] = useState(false);
   const [guestId, setGuestId] = useState<string | undefined>(undefined);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const lastFetchRef = useRef<number>(0);
   const t = useTranslations('Notifications');
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
@@ -33,13 +34,33 @@ export default function NotificationBell({ isAdmin = false, userId }: Notificati
   };
 
   useEffect(() => {
-    if (!isAdmin && !userId) {
-      const gId = localStorage.getItem('chat_guest_id');
-      if (gId) setGuestId(gId);
-    }
+    if (isAdmin || userId) return;
+
+    const syncRegisteredGuest = () => {
+      const gId = localStorage.getItem('chat_guest_id')?.trim();
+      const gName = localStorage.getItem('chat_guest_name')?.trim();
+      const gEmail = localStorage.getItem('chat_guest_email')?.trim();
+      if (gId && gName && gEmail) {
+        setGuestId(gId);
+      } else {
+        setGuestId(undefined);
+      }
+    };
+
+    syncRegisteredGuest();
+    window.addEventListener('chat-session-registered', syncRegisteredGuest);
+    window.addEventListener('storage', syncRegisteredGuest);
+    return () => {
+      window.removeEventListener('chat-session-registered', syncRegisteredGuest);
+      window.removeEventListener('storage', syncRegisteredGuest);
+    };
   }, [isAdmin, userId]);
 
   const fetchNotifications = async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!isAdmin && !userId && !guestId) return;
+
+    lastFetchRef.current = Date.now();
     try {
       let data: Notification[] = [];
       if (isAdmin) {
@@ -70,9 +91,23 @@ export default function NotificationBell({ isAdmin = false, userId }: Notificati
   };
 
   useEffect(() => {
+    if (!isAdmin && !userId && !guestId) return;
+
+    const pollMs = isAdmin ? 60_000 : 120_000;
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 10000);
-    return () => clearInterval(interval);
+    const interval = setInterval(fetchNotifications, pollMs);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && Date.now() - lastFetchRef.current >= pollMs) {
+        fetchNotifications();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [isAdmin, userId, guestId]);
 
   useEffect(() => {
@@ -135,8 +170,8 @@ export default function NotificationBell({ isAdmin = false, userId }: Notificati
             ) : (
               <ul className="divide-y divide-gray-100">
                 {notifications.map(n => (
-                  <li 
-                    key={n.id} 
+                  <li
+                    key={n.id}
                     onClick={() => { if (!n.isRead) handleMarkAsRead(n.id); }}
                     className={`p-4 transition cursor-pointer ${n.isRead ? 'bg-white hover:bg-gray-50' : 'bg-orange-50/60 hover:bg-orange-50'}`}
                   >

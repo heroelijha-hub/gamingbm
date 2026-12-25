@@ -19,7 +19,7 @@ type ProductReviewsProps = {
   productTitle?: string;
   reviews: Review[];
   description?: string | null;
-  isLoggedIn: boolean;
+  isLoggedIn?: boolean;
 };
 
 const Star = ({ filled = true }: { filled?: boolean }) => (

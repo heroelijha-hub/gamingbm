@@ -1,8 +1,6 @@
 import { notFound } from 'next/navigation';
-import prisma from '@/lib/prisma';
 import BlogSidebar from '@/components/blog/BlogSidebar';
 import CommentForm from '@/components/blog/CommentForm';
-import { getRecentComments, getArticleBySlug } from '@/actions/blog';
 import SafeHTML from '@/components/SafeHTML';
 import Link from 'next/link';
 import { getTranslations, getLocale } from 'next-intl/server';
@@ -11,12 +9,17 @@ import { Metadata } from 'next';
 import { safeJsonLd } from '@/lib/security';
 import { SITE_URL } from '@/lib/site';
 import Image from "next/image";
+import {
+  getCachedArticleBySlug,
+  getCachedBlogSidebarData,
+  getCachedArticleExtras,
+} from '@/lib/cache';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
-  const article = await getArticleBySlug(slug);
+  const article = await getCachedArticleBySlug(slug);
   
   if (!article || !article.isPublished) {
     const t = await getTranslations('Blog');
@@ -37,7 +40,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
       description: description,
       images: article.image ? [{ url: article.image }] : [],
       type: 'article',
-      publishedTime: article.createdAt.toISOString(),
+      publishedTime: new Date(article.createdAt).toISOString(),
     },
     twitter: {
       card: 'summary_large_image',
@@ -49,7 +52,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 export default async function BlogDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const article = await getArticleBySlug(slug);
+  const article = await getCachedArticleBySlug(slug);
   const t = await getTranslations('Blog');
   const locale = await getLocale();
   
@@ -57,27 +60,13 @@ export default async function BlogDetailPage({ params }: { params: Promise<{ slu
     notFound();
   }
 
-  const recentArticles = await prisma.article.findMany({
-    where: { isPublished: true, id: { not: article.id } },
-    orderBy: { createdAt: 'desc' },
-    take: 5,
-    select: { id: true, title: true, slug: true }
-  });
+  const createdAtIso = new Date(article.createdAt).toISOString();
+  const updatedAtIso = new Date(article.updatedAt).toISOString();
 
-  const recentComments = await getRecentComments(5);
-
-  const relatedPosts = await prisma.article.findMany({
-    where: { isPublished: true, id: { not: article.id } },
-    orderBy: { createdAt: 'desc' },
-    take: 2,
-    include: { _count: { select: { comments: { where: { isApproved: true } } } } }
-  });
-
-  // Calculate next post
-  const nextPost = await prisma.article.findFirst({
-    where: { isPublished: true, createdAt: { gt: article.createdAt } },
-    orderBy: { createdAt: 'asc' }
-  });
+  const [{ recentArticles, recentComments }, { relatedPosts, nextPost }] = await Promise.all([
+    getCachedBlogSidebarData(article.id),
+    getCachedArticleExtras(article.id, createdAtIso),
+  ]);
 
   const baseUrl = SITE_URL;
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || 'Gaming BM';
@@ -113,8 +102,8 @@ export default async function BlogDetailPage({ params }: { params: Promise<{ slu
     headline: article.title,
     description: article.metaDescription || article.excerpt || article.content.replace(/<[^>]*>?/gm, '').replace(/&nbsp;/g, ' ').substring(0, 160),
     image: article.image || undefined,
-    datePublished: article.createdAt.toISOString(),
-    dateModified: article.updatedAt.toISOString(),
+    datePublished: createdAtIso,
+    dateModified: updatedAtIso,
     author: {
       '@type': 'Person',
       name: article.authorName || storeName,
@@ -314,7 +303,7 @@ export default async function BlogDetailPage({ params }: { params: Promise<{ slu
                         {post.title}
                       </h4>
                       <p className="text-sm text-gray-600 line-clamp-2 flex-1 mb-4">
-                        {post.excerpt || post.content.replace(/<[^>]*>?/gm, '').replace(/&nbsp;/g, ' ').substring(0, 100) + '...'}
+                        {post.excerpt || post.metaDescription || post.title}
                       </p>
                       <div className="flex items-center text-xs text-gray-500 gap-4 mt-auto">
                         <span className="flex items-center gap-1">

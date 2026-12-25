@@ -49,31 +49,28 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
 
   useEffect(() => {
     if (!enabled) return;
-    
-    let id = localStorage.getItem('chat_guest_id');
-    if (!id) {
-      id = generateId();
-      localStorage.setItem('chat_guest_id', id);
-    }
-    
-    if (guestId !== id) {
-      setGuestId(id);
-    }
 
+    const id = localStorage.getItem('chat_guest_id');
     const savedName = localStorage.getItem('chat_guest_name');
     const savedEmail = localStorage.getItem('chat_guest_email');
 
-    if (savedName && savedEmail) {
-      setHasRegistered(true);
+    if (id && savedName && savedEmail) {
+      setGuestId(id);
       setGuestName(savedName);
       setGuestEmail(savedEmail);
+      setHasRegistered(true);
     }
+  }, [enabled]);
+
+  // Lazy-load chat session only when widget is explicitly opened by a registered visitor
+  useEffect(() => {
+    if (!enabled || !isOpen || !hasRegistered || !guestId || sessionId) return;
 
     const initChat = async () => {
       try {
-        const session = await getOrCreateSession(id as string, savedName || undefined, savedEmail || undefined);
+        const session = await getOrCreateSession(guestId, guestName || undefined, guestEmail || undefined);
         setSessionId(session.id);
-        const details = await getChatSessionDetails(session.id, id as string);
+        const details = await getChatSessionDetails(session.id, guestId);
         setMessages(details.messages);
         setAllowCustomerImages(Boolean(details.session.allowCustomerImages));
       } catch (err) {
@@ -82,39 +79,40 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
       }
     };
 
-    if (savedName && savedEmail) {
-      initChat();
-    }
-  }, [enabled, guestId]);
+    initChat();
+  }, [enabled, isOpen, hasRegistered, guestId, guestName, guestEmail, sessionId]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!guestName.trim() || !guestEmail.trim()) return;
-    
-    localStorage.setItem('chat_guest_name', guestName);
-    localStorage.setItem('chat_guest_email', guestEmail);
+
+    const id = guestId || localStorage.getItem('chat_guest_id') || generateId();
+    localStorage.setItem('chat_guest_id', id);
+    localStorage.setItem('chat_guest_name', guestName.trim());
+    localStorage.setItem('chat_guest_email', guestEmail.trim());
+    setGuestId(id);
     setHasRegistered(true);
-    
-    if (guestId) {
-      try {
-        const session = await getOrCreateSession(guestId, guestName, guestEmail);
-        setSessionId(session.id);
-        const details = await getChatSessionDetails(session.id, guestId);
-        setMessages(details.messages);
-        setAllowCustomerImages(Boolean(details.session.allowCustomerImages));
-      } catch (err) {
-        console.error("Failed to create session on register:", err);
-        setSessionId(null);
-        alert(t('connection_error'));
-      }
+    window.dispatchEvent(new Event('chat-session-registered'));
+
+    try {
+      const session = await getOrCreateSession(id, guestName.trim(), guestEmail.trim());
+      setSessionId(session.id);
+      const details = await getChatSessionDetails(session.id, id);
+      setMessages(details.messages);
+      setAllowCustomerImages(Boolean(details.session.allowCustomerImages));
+    } catch (err) {
+      console.error("Failed to create session on register:", err);
+      setSessionId(null);
+      alert(t('connection_error'));
     }
   };
 
   // Polling for session updates and new messages
   useEffect(() => {
     if (!isOpen || !sessionId || !guestId) return;
-    
+
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const details = await getChatSessionDetails(sessionId, guestId);
         setAllowCustomerImages(Boolean(details.session.allowCustomerImages));
@@ -125,7 +123,7 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
         // Silent catch for network hiccups
       }
     }, 3000);
-    
+
     return () => clearInterval(interval);
   }, [isOpen, sessionId, guestId, messages.length]);
 
@@ -161,7 +159,7 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if ((!newMessage.trim() && !selectedFile) || !sessionId || isUploading) return;
-    
+
     let uploadedImageUrl: string | undefined = undefined;
     if (selectedFile) {
       setIsUploading(true);
@@ -187,11 +185,11 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
       imageUrl: uploadedImageUrl || null,
       createdAt: new Date(),
     };
-    
+
     setMessages(prev => [...prev, tempMsg]);
     setNewMessage('');
     handleRemoveImage();
-    
+
     try {
       const savedMsg = await sendMessage(sessionId, guestId, messageContent, uploadedImageUrl);
       setMessages(prev => prev.map(m => m.id === tempMsg.id ? savedMsg : m));
@@ -289,9 +287,8 @@ export default function ChatWidget({ enabled, storeName, storeIcon }: ChatWidget
                   const isCustomer = msg.sender === ChatSender.CUSTOMER;
                   return (
                     <div key={msg.id} className={`flex flex-col ${isCustomer ? 'items-end' : 'items-start'}`}>
-                      <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${
-                        isCustomer ? 'bg-orange-600 text-white rounded-br-none' : 'bg-white text-gray-800 border border-gray-100 rounded-bl-none'
-                      }`}>
+                      <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${isCustomer ? 'bg-orange-600 text-white rounded-br-none' : 'bg-white text-gray-800 border border-gray-100 rounded-bl-none'
+                        }`}>
                         {msg.imageUrl && (
                           <div className="mb-2">
                             <a href={msg.imageUrl} target="_blank" rel="noopener noreferrer">

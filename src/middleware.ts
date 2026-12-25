@@ -1,7 +1,6 @@
-import { type NextRequest, NextResponse } from 'next/server'
-import { updateSession } from '@/utils/supabase/middleware'
-import { Ratelimit } from '@upstash/ratelimit'
-import { Redis } from '@upstash/redis'
+import { type NextRequest, NextResponse } from 'next/server';
+import { Ratelimit } from '@upstash/ratelimit';
+import { Redis } from '@upstash/redis';
 
 // Initialize Redis and Ratelimit if env vars are present
 const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
@@ -18,9 +17,7 @@ if (redisUrl && redisToken) {
     analytics: true,
     prefix: 'gamingbm_mw_public',
   });
-  // Back-office: much wider window (sidebar prefetch + notification polling),
-  // but NEVER exempt: a hard cap still protects /admin from floods.
-  // Brute-force protection of the login itself is enforced per action (loginAdmin).
+  // Back-office: wider window (sidebar prefetch + notification polling), still hard-capped
   adminRatelimit = new Ratelimit({
     redis,
     limiter: Ratelimit.slidingWindow(300, '10 s'),
@@ -38,8 +35,6 @@ function tooManyRequests(request: NextRequest, limit: number, remaining: number,
     'Retry-After': retryAfter,
   };
 
-  // Never answer RSC / Server Action / JSON requests with an HTML page: the
-  // Next.js client router cannot parse it and shows the "reload" error screen.
   const isRSC = request.headers.get('rsc') === '1' || request.nextUrl.searchParams.has('_rsc');
   const isAction = request.headers.has('next-action');
   if (isRSC || isAction || request.headers.get('accept')?.includes('application/json')) {
@@ -53,14 +48,10 @@ function tooManyRequests(request: NextRequest, limit: number, remaining: number,
 }
 
 export async function middleware(request: NextRequest) {
-  // 1. Rate limiting (anti-DDoS / brute force).
-  // SECURITY: no bypass based on request headers (Purpose / x-middleware-prefetch are
-  // client-controlled and trivially spoofable). /admin uses a wider dedicated limiter.
   const isAdminRoute = request.nextUrl.pathname.startsWith('/admin');
   const limiter = isAdminRoute ? adminRatelimit : ratelimit;
 
   if (limiter) {
-    // Get IP address from headers (Vercel sets x-forwarded-for)
     const forwardedFor = request.headers.get('x-forwarded-for');
     const ip = forwardedFor ? forwardedFor.split(',')[0].trim() : (request as any).ip ?? '127.0.0.1';
 
@@ -70,43 +61,29 @@ export async function middleware(request: NextRequest) {
         return tooManyRequests(request, limit, remaining, reset);
       }
     } catch (err) {
-      // Fail open if Redis is unreachable: never take the whole site down.
+      // Fail open if Redis is unreachable
       console.error('[Middleware] Rate limiter error:', err);
     }
   }
 
-  // 2. Update Supabase session
-  const response = await updateSession(request)
+  const url = request.nextUrl.clone();
 
-  // Custom route protection logic
-  // For example, redirect unauthenticated users away from /account
-  const url = request.nextUrl.clone()
-  
+  // Quick redirect for unauthenticated visitors to /account
   if (url.pathname.startsWith('/account')) {
-    // We can parse the session cookies to see if there is an auth token
-    const hasSession = request.cookies.getAll().some(c => c.name.startsWith('sb-') && c.name.endsWith('-auth-token'))
-    
+    const hasSession = request.cookies.has('gbm_session');
     if (!hasSession) {
-      url.pathname = '/login'
-      return Response.redirect(url)
+      url.pathname = '/login';
+      return Response.redirect(url);
     }
   }
 
-  // Set x-pathname to be used by i18n
-  response.headers.set('x-pathname', url.pathname)
-
-  return response
+  const response = NextResponse.next();
+  response.headers.set('x-pathname', url.pathname);
+  return response;
 }
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except for the ones starting with:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * Feel free to modify this pattern to include more paths.
-     */
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
-}
+};

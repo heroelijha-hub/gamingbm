@@ -147,7 +147,7 @@ export default async function BestSeller({ config }: { config?: any }) {
   const categoryId = config?.categoryId || undefined;
 
   const dbProducts = await getFilteredProducts(filterType, categoryId, 10, config?.productIds);
-  const settings = await import('@/lib/cache').then(m => m.getCachedSettings());
+  const settings = { ...(await import('@/lib/cache').then(m => m.getCachedSettings())) };
   
   if (config) {
     Object.assign(settings, config);

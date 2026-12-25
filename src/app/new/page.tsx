@@ -5,7 +5,7 @@ import { Metadata } from 'next';
 import { SITE_URL } from '@/lib/site';
 import { getCachedNewArrivals } from '@/lib/cache';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 86400; // 24 hour ISR cache
 
 export async function generateMetadata(): Promise<Metadata> {
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || 'Gaming BM';

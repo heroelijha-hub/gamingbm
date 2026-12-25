@@ -1,7 +1,7 @@
 'use server';
 
 import prisma from '@/lib/prisma';
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 
 const ALLOWED_PAYMENT_METHODS = ['STRIPE', 'PAYPAL', 'BANK_TRANSFER'] as const;
@@ -211,17 +211,16 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
 
     
     // Find or link user
-    const supabase = await createClient();
-    const { data: { user: authUser } } = await supabase.auth.getUser();
+    const session = await getSession();
 
     let user = null;
-    if (authUser) {
-      user = await prisma.user.findUnique({ where: { id: authUser.id } });
+    if (session) {
+      user = await prisma.user.findUnique({ where: { id: session.userId } });
       if (!user) {
         user = await prisma.user.create({
           data: {
-            id: authUser.id,
-            email: authUser.email || email,
+            id: session.userId,
+            email: session.email || email,
             role: 'CUSTOMER',
           }
         });

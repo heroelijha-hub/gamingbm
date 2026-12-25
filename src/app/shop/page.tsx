@@ -1,4 +1,3 @@
-import prisma from '@/lib/prisma';
 import ProductCard from '@/components/shop/ProductCard';
 import ShopFilters from '@/components/shop/ShopFilters';
 import ShopSort from '@/components/shop/ShopSort';
@@ -6,7 +5,14 @@ import ShopPagination from '@/components/shop/ShopPagination';
 import Link from 'next/link';
 import { getTranslations } from 'next-intl/server';
 import CategorySeoSection from '@/components/shop/CategorySeoSection';
-import { PRODUCT_CARD_SELECT, getCachedSettings, getCachedShopFilterMetadata } from '@/lib/cache';
+import {
+  getCachedSettings,
+  getCachedShopFilterMetadata,
+  getCachedCategoryBySlug,
+  getCachedShopProducts,
+} from '@/lib/cache';
+
+export const revalidate = 86400; // 24 hour ISR cache
 
 const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "Gaming BM";
 
@@ -28,14 +34,7 @@ export async function generateMetadata({
 
   if (categories.length === 1) {
     const rawCat = categories[0];
-    const orCond: any[] = [{ slug: rawCat }];
-    if (isUuid(rawCat)) {
-      orCond.push({ id: rawCat });
-    }
-    const category = await prisma.category.findFirst({
-      where: { OR: orCond },
-      select: { name: true, metaTitle: true, metaDescription: true, slug: true }
-    });
+    const category = await getCachedCategoryBySlug(rawCat);
 
     if (category) {
       return {
@@ -81,103 +80,31 @@ export default async function ShopPage({
   const ratings = Array.isArray(ratingParams) ? ratingParams.map(Number) : ratingParams ? [Number(ratingParams)] : [];
 
   const sort = params.sort as string;
-  const page = params.page ? parseInt(params.page as string) : 1;
+  const requestedPage = params.page ? parseInt(params.page as string, 10) : 1;
   const limit = 12;
 
-  // Build Prisma where clause
-  const where: any = {
-    isDeleted: false,
-  };
-
-  if (categories.length > 0) {
-    const catUuids = categories.filter(isUuid);
-    const catSlugs = categories.filter(s => !isUuid(s));
-    const catConditions: any[] = [];
-    if (catSlugs.length > 0) catConditions.push({ slug: { in: catSlugs } });
-    if (catUuids.length > 0) catConditions.push({ id: { in: catUuids } });
-
-    if (catConditions.length > 0) {
-      where.categories = {
-        some: {
-          OR: catConditions
-        }
-      };
-    }
-  }
-
-  if (brandsFilter.length > 0) {
-    const brandUuids = brandsFilter.filter(isUuid);
-    const brandSlugs = brandsFilter.filter(s => !isUuid(s));
-    const brandConditions: any[] = [];
-    if (brandSlugs.length > 0) {
-      brandConditions.push({ slug: { in: brandSlugs } });
-      brandConditions.push({ name: { in: brandSlugs } });
-    }
-    if (brandUuids.length > 0) {
-      brandConditions.push({ id: { in: brandUuids } });
-    }
-
-    if (brandConditions.length > 0) {
-      where.brand = {
-        OR: brandConditions
-      };
-    }
-  }
-
-  if (minPrice !== undefined || maxPrice !== undefined) {
-    where.price = {};
-    if (minPrice !== undefined && !isNaN(minPrice)) where.price.gte = minPrice;
-    if (maxPrice !== undefined && !isNaN(maxPrice)) where.price.lte = maxPrice;
-  }
-
-  // Anti-CPU: Fetch cached categories, brands and price range (0 DB cost on cache hit)
-  const [{ allCategories, allBrands, globalMinPrice, globalMaxPrice }, settingsMap] = await Promise.all([
+  // Anti-CPU & Anti-Egress: Cached metadata + cached/normalized shop query (24h TTL)
+  const [
+    { allCategories, allBrands, globalMinPrice, globalMaxPrice },
+    settingsMap,
+    { totalResults, paginatedProducts, page },
+  ] = await Promise.all([
     getCachedShopFilterMetadata(),
-    getCachedSettings()
+    getCachedSettings(),
+    getCachedShopProducts({
+      categories,
+      brands: brandsFilter,
+      minPrice,
+      maxPrice,
+      ratings,
+      sort,
+      page: requestedPage,
+      limit,
+    }),
   ]);
 
   const cardStyle = (settingsMap.SHOP_CARD_STYLE as 'design1' | 'design2') || 'design2';
   const borderColor = settingsMap.SHOP_CARD_BORDER_COLOR || '';
-
-  let orderBy: any = { createdAt: 'desc' }; // default 'newest'
-  if (sort === 'price_asc') orderBy = { price: 'asc' };
-  if (sort === 'price_desc') orderBy = { price: 'desc' };
-
-  // Anti-Egress #1 & #2: Direct SQL pagination & strict minimal projection
-  let totalResults = 0;
-  let paginatedProducts: any[] = [];
-
-  if (ratings.length === 0) {
-    // Standard path: parallel count & take/skip in PostgreSQL
-    const [count, items] = await Promise.all([
-      prisma.product.count({ where }),
-      prisma.product.findMany({
-        where,
-        select: PRODUCT_CARD_SELECT,
-        orderBy,
-        take: limit,
-        skip: (page - 1) * limit,
-      })
-    ]);
-    totalResults = count;
-    paginatedProducts = items;
-  } else {
-    // Edge-case rating filter: minimal projection (NEVER loads description or heavy columns)
-    const items = await prisma.product.findMany({
-      where,
-      select: PRODUCT_CARD_SELECT,
-      orderBy
-    });
-    const filtered = items.filter(p => {
-      const avg = p.reviews && p.reviews.length > 0
-        ? p.reviews.reduce((acc: number, curr: any) => acc + curr.rating, 0) / p.reviews.length
-        : 0;
-      const roundedAvg = Math.round(avg);
-      return ratings.includes(roundedAvg) || (ratings.includes(0) && (!p.reviews || p.reviews.length === 0));
-    });
-    totalResults = filtered.length;
-    paginatedProducts = filtered.slice((page - 1) * limit, page * limit);
-  }
 
   const totalPages = Math.ceil(totalResults / limit);
   const startIndex = (page - 1) * limit;

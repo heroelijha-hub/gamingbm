@@ -9,8 +9,9 @@ function getNewsletterHmacKey(): Buffer | string {
   }
 
   const baseSecret =
+    process.env.AUTH_SECRET ||
+    process.env.SESSION_SECRET ||
     process.env.NEXTAUTH_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.CRON_SECRET ||
     process.env.DATABASE_URL;
 

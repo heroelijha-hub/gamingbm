@@ -2,44 +2,49 @@
 
 import prisma from '@/lib/prisma';
 import { unstable_cache } from 'next/cache';
-import { PRODUCT_CARD_SELECT } from '@/lib/cache';
+import { PRODUCT_CARD_SELECT, PUBLIC_CACHE_TTL, trimProductCardImages } from '@/lib/cache';
 
 export const getBestDeals = unstable_cache(
   async () => {
-    return await prisma.product.findMany({
+    const items = await prisma.product.findMany({
       where: { isDeleted: false, isDealOfTheDay: true },
       select: PRODUCT_CARD_SELECT,
       take: 4,
       orderBy: { createdAt: 'desc' }
     });
+    return trimProductCardImages(items);
   },
   ['public-best-deals'],
-  { tags: ['products'], revalidate: 3600 }
+  { tags: ['products'], revalidate: PUBLIC_CACHE_TTL }
 );
 
 export const getBestSellers = unstable_cache(
   async () => {
-    return await prisma.product.findMany({
+    const items = await prisma.product.findMany({
       where: { isDeleted: false, isBestSeller: true },
       select: PRODUCT_CARD_SELECT,
       take: 10,
       orderBy: { createdAt: 'desc' }
     });
+    return trimProductCardImages(items);
   },
   ['public-best-sellers'],
-  { tags: ['products'], revalidate: 3600 }
+  { tags: ['products'], revalidate: PUBLIC_CACHE_TTL }
 );
 
 export const getFilteredProducts = async (filterType: string, categoryId?: string, limit: number = 8, productIds?: string[]) => {
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 8), 48);
+  const normalizedIds = (productIds || []).filter(Boolean);
   return unstable_cache(
     async () => {
-      if (filterType === 'MANUAL' && productIds && productIds.length > 0) {
+      if (filterType === 'MANUAL' && normalizedIds.length > 0) {
         const products = await prisma.product.findMany({
-          where: { isDeleted: false, id: { in: productIds } },
+          where: { isDeleted: false, id: { in: normalizedIds } },
           select: PRODUCT_CARD_SELECT,
-          take: limit,
+          take: safeLimit,
         });
-        return products.sort((a, b) => productIds.indexOf(a.id) - productIds.indexOf(b.id));
+        const sorted = products.sort((a, b) => normalizedIds.indexOf(a.id) - normalizedIds.indexOf(b.id));
+        return trimProductCardImages(sorted);
       }
 
       let where: any = { isDeleted: false };
@@ -56,15 +61,16 @@ export const getFilteredProducts = async (filterType: string, categoryId?: strin
         where.categories = { some: { id: categoryId } };
       }
 
-      return await prisma.product.findMany({
+      const items = await prisma.product.findMany({
         where,
         select: PRODUCT_CARD_SELECT,
-        take: limit,
+        take: safeLimit,
         orderBy
       });
+      return trimProductCardImages(items);
     },
-    ['filtered-products', filterType, categoryId || 'all', limit.toString(), (productIds || []).join(',')],
-    { tags: ['products'], revalidate: 3600 }
+    ['filtered-products', filterType, categoryId || 'all', safeLimit.toString(), normalizedIds.join(',')],
+    { tags: ['products'], revalidate: PUBLIC_CACHE_TTL }
   )();
 };
 
@@ -88,7 +94,7 @@ export async function searchProducts(query: string, categoryId?: string, limit: 
     where.categories = { some: { id: categoryId } };
   }
 
-  return await prisma.product.findMany({
+  const items = await prisma.product.findMany({
     where,
     select: {
       id: true,
@@ -100,6 +106,7 @@ export async function searchProducts(query: string, categoryId?: string, limit: 
     },
     take: safeLimit,
   });
+  return trimProductCardImages(items);
 }
 
 export async function getProductsByIds(ids: string[]) {
@@ -107,23 +114,12 @@ export async function getProductsByIds(ids: string[]) {
   const safeIds = ids.slice(0, 50).filter(id => typeof id === 'string' && UUID_REGEX.test(id));
   if (safeIds.length === 0) return [];
   
-  return await prisma.product.findMany({
+  const items = await prisma.product.findMany({
     where: {
       id: { in: safeIds },
       isDeleted: false,
     },
-    include: {
-      categories: true,
-      reviews: {
-        where: { isApproved: true },
-        select: {
-          id: true,
-          rating: true,
-          comment: true,
-          reviewerName: true,
-          createdAt: true,
-        }
-      }
-    }
+    select: PRODUCT_CARD_SELECT,
   });
+  return trimProductCardImages(items);
 }

@@ -1,5 +1,5 @@
 import prisma from '@/lib/prisma';
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getTranslations, getLocale } from 'next-intl/server';
@@ -7,10 +7,9 @@ import { getTranslations, getLocale } from 'next-intl/server';
 export const dynamic = 'force-dynamic';
 
 export default async function AccountReviewsPage() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
   
-  if (!user) {
+  if (!session) {
     redirect('/login');
   }
 
@@ -18,7 +17,7 @@ export default async function AccountReviewsPage() {
   const locale = await getLocale();
 
   const reviews = await prisma.review.findMany({
-    where: { userId: user.id },
+    where: { userId: session.userId },
     include: { product: true },
     orderBy: { createdAt: 'desc' }
   });

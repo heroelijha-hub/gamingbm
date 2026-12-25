@@ -1,5 +1,5 @@
 import prisma from '@/lib/prisma';
-import { createClient } from '@/utils/supabase/server';
+import { getSession } from '@/lib/session';
 import { redirect, notFound } from 'next/navigation';
 import Link from 'next/link';
 import { getTranslations, getLocale } from 'next-intl/server';
@@ -15,18 +15,17 @@ export default async function OrderDetailsPage({
 }) {
   const { id } = await params;
   
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const session = await getSession();
   
   const t = await getTranslations('AccountOrders');
   const locale = await getLocale();
 
-  if (!user) {
+  if (!session) {
     redirect('/login');
   }
 
   const dbUser = await prisma.user.findUnique({
-    where: { email: user.email! }
+    where: { id: session.userId }
   });
 
   if (!dbUser) {
@@ -80,7 +79,7 @@ export default async function OrderDetailsPage({
   let customerNameShipping = "";
   let customerNameBilling = "";
   let customerPhone = "";
-  let customerEmail = user.email;
+  let customerEmail = dbUser.email;
   let shippingMethodName = "";
   let subTotalAmount = order.total;
   let shippingCostAmount = 0;
@@ -259,7 +258,7 @@ export default async function OrderDetailsPage({
             <div className="space-y-2 text-sm text-gray-700 mb-5">
               <div className="flex items-center gap-2">
                 <span className="text-gray-500 w-4 shrink-0">👤</span>
-                <span className="font-medium">{customerNameBilling || (user.email ? user.email.split('@')[0] : '')}</span>
+                <span className="font-medium">{customerNameBilling || (dbUser.email ? dbUser.email.split('@')[0] : '')}</span>
               </div>
               {customerEmail && (
                 <div className="flex items-center gap-2">
