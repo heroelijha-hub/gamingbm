@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
-import { hashPassword, verifyPassword } from '@/lib/password';
+import { hashPassword, isLegacyBcryptHash, verifyPassword } from '@/lib/password';
 import { clearSessionCookie, getSession, setSessionCookie } from '@/lib/session';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -29,6 +29,17 @@ export async function loginUser(formData: FormData) {
 
   if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
     return { error: 'Identifiants incorrects.' };
+  }
+
+  if (isLegacyBcryptHash(user.passwordHash)) {
+    try {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(password) },
+      });
+    } catch (upgradeErr) {
+      console.error('Failed to upgrade legacy password hash', upgradeErr);
+    }
   }
 
   await setSessionCookie(user.id, user.email, user.role);
@@ -193,6 +204,17 @@ export async function loginAdmin(formData: FormData) {
   if (user.role !== 'ADMIN') {
     await clearSessionCookie();
     return { error: 'Accès refusé. Vous n’êtes pas administrateur.' };
+  }
+
+  if (isLegacyBcryptHash(user.passwordHash)) {
+    try {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(password) },
+      });
+    } catch (upgradeErr) {
+      console.error('Failed to upgrade legacy admin password hash', upgradeErr);
+    }
   }
 
   await setSessionCookie(user.id, user.email, 'ADMIN');

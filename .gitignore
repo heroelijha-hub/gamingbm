@@ -49,3 +49,9 @@ replace_components.js
 test_orders.js
 update*translations*.js
 audit_french.txt
+
+# database backups / dumps
+*.backup
+*.backup.gz
+*.sql.gz
+*.storage.zip
