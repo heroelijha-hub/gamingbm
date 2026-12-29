@@ -1,8 +1,18 @@
 'use server';
 
 import prisma from '@/lib/prisma';
-import { slugify, unescapeHtml } from '@/lib/utils';
+import { parseNumericPrice, slugify, unescapeHtml } from '@/lib/utils';
 import { requireAdmin } from '@/lib/auth';
+
+function extractWcPrices(wcItem: any): { price: number; compareAtPrice: number | null } {
+  const sale = parseNumericPrice(wcItem?.sale_price);
+  const current = parseNumericPrice(wcItem?.price);
+  const regular = parseNumericPrice(wcItem?.regular_price);
+
+  const price = (sale > 0 ? sale : 0) || (current > 0 ? current : 0) || (regular > 0 ? regular : 0);
+  const compareAtPrice = regular > price ? regular : null;
+  return { price, compareAtPrice };
+}
 import { revalidatePath } from 'next/cache';
 import { v2 as cloudinary } from 'cloudinary';
 import { getTranslations } from 'next-intl/server';
@@ -204,10 +214,11 @@ export async function fetchWooCommerceProductsList(
 
     const products = prods.map((p: any) => {
       const decodedName = unescapeHtml(p.name);
+      const { price } = extractWcPrices(p);
       return {
         id: p.id,
         name: decodedName,
-        price: p.price || p.regular_price || '0',
+        price: String(price),
         image: (p.images && p.images[0]?.src) ? p.images[0].src : null,
         categories: (p.categories || []).map((c: any) => unescapeHtml(c.name)),
         alreadyImported: existingTitles.has(decodedName) || existingTitles.has(p.name)
@@ -406,7 +417,8 @@ async function processAndSaveWcProducts(
     const decodedTitle = unescapeHtml(wcProduct.name || '');
     const rawTitle = wcProduct.name || '';
     const imgUrl = (wcProduct.images && wcProduct.images[0]?.src) ? wcProduct.images[0].src : null;
-    const priceVal = wcProduct.price || wcProduct.regular_price || '0';
+    const { price: extractedPrice, compareAtPrice: extractedCompareAt } = extractWcPrices(wcProduct);
+    const priceVal = String(extractedPrice);
 
     try {
       // 1. Check if product with same title or slug already exists on destination site
@@ -528,8 +540,8 @@ async function processAndSaveWcProducts(
       }
 
       const uniqueSlug = await generateUniqueSlug(baseSlug);
-      const price = parseFloat(wcProduct.price || wcProduct.regular_price || '0');
-      const compareAtPrice = parseFloat(wcProduct.regular_price || '0');
+      const price = extractedPrice;
+      const compareAtPrice = extractedCompareAt ?? 0;
 
       let stock: number | null = null;
       if (wcProduct.manage_stock && wcProduct.stock_quantity !== null) {
@@ -604,7 +616,7 @@ async function processAndSaveWcProducts(
                 return {
                   id: String(wcVar.id),
                   attributes: attrMap,
-                  price: parseFloat(wcVar.price || wcVar.regular_price || '0'),
+                  price: extractWcPrices(wcVar).price,
                   stock: (wcVar.manage_stock && wcVar.stock_quantity !== null) ? parseInt(wcVar.stock_quantity, 10) : null,
                   image: varImage
                 };

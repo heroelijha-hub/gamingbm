@@ -168,29 +168,27 @@ export default function ProductForm({ initialData }: { initialData?: any }) {
       }
 
       if (finalBrandId) {
-        formData.append('brandId', finalBrandId);
+        formData.set('brandId', finalBrandId);
       }
 
-      formData.append('attributes', JSON.stringify(formattedAttributes));
-      formData.append('variations', JSON.stringify(variations));
-      formData.append('tags', JSON.stringify(tags));
-      formData.append('forceSalesIds', JSON.stringify(forceSalesIds));
-      formData.append('saleTogetherIds', JSON.stringify(saleTogetherIds));
+      formData.set('attributes', JSON.stringify(formattedAttributes));
+      formData.set('variations', JSON.stringify(variations));
+      formData.set('tags', JSON.stringify(tags));
+      formData.set('forceSalesIds', JSON.stringify(forceSalesIds));
+      formData.set('saleTogetherIds', JSON.stringify(saleTogetherIds));
       
       // Prevent original submit if textareas were still present
-      formData.delete('shortDescription');
-      formData.delete('description');
-      
-      formData.append('shortDescription', shortDescription);
-      formData.append('description', description);
-      formData.append('metaTitle', metaTitle);
-      formData.append('metaDescription', metaDescription);
+      formData.set('shortDescription', shortDescription);
+      formData.set('description', description);
+      formData.set('metaTitle', metaTitle);
+      formData.set('metaDescription', metaDescription);
       
       const imageUrls: string[] = [...existingImages];
 
-      formData.append('slug', slug);
-      formData.append('categoryIds', JSON.stringify(selectedCategories));
-      if (gtin) formData.append('gtin', gtin);
+      formData.set('slug', slug);
+      formData.set('categoryIds', JSON.stringify(selectedCategories));
+      if (gtin) formData.set('gtin', gtin);
+      else formData.delete('gtin');
 
       // If editing, we will call updateProduct (to be created), otherwise createProduct
       if (isEditing) {

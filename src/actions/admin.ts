@@ -6,6 +6,28 @@ import { getTranslations } from 'next-intl/server';
 import prisma from '@/lib/prisma';
 import { v2 as cloudinary } from 'cloudinary';
 import { requireAdmin } from '@/lib/auth';
+import { parseNumericPrice, slugify } from '@/lib/utils';
+
+async function ensureUniqueProductSlug(baseSlug: string, excludeId?: string): Promise<string> {
+  const normalizedBase = slugify(baseSlug) || 'produit';
+  let candidate = normalizedBase;
+  let counter = 2;
+
+  while (
+    await prisma.product.findFirst({
+      where: {
+        slug: candidate,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+      select: { id: true },
+    })
+  ) {
+    candidate = `${normalizedBase}-${counter}`;
+    counter++;
+  }
+
+  return candidate;
+}
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME || process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
@@ -316,8 +338,10 @@ export async function createProduct(formData: FormData, imageUrls: string[]) {
   const title = formData.get('title') as string;
   const description = formData.get('description') as string;
   const shortDescription = formData.get('shortDescription') as string;
-  const price = parseFloat(formData.get('price') as string);
-  const compareAtPrice = formData.get('compareAtPrice') ? parseFloat(formData.get('compareAtPrice') as string) : undefined;
+  const price = parseNumericPrice(formData.get('price'));
+  const compareAtPriceRaw = formData.get('compareAtPrice');
+  const parsedCompareAt = compareAtPriceRaw ? parseNumericPrice(compareAtPriceRaw) : 0;
+  const compareAtPrice = parsedCompareAt > 0 ? parsedCompareAt : undefined;
   
   const stockRaw = formData.get('stock') as string;
   const stock = stockRaw ? parseInt(stockRaw, 10) : null; // Si vide -> null (En stock)
@@ -330,6 +354,8 @@ export async function createProduct(formData: FormData, imageUrls: string[]) {
   const isDealOfTheDay = formData.get('isDealOfTheDay') === 'on';
   const discountLabel = formData.get('discountLabel') as string || undefined;
   const gtin = formData.get('gtin') as string || null;
+  const metaTitle = formData.has('metaTitle') ? ((formData.get('metaTitle') as string) || null) : undefined;
+  const metaDescription = formData.has('metaDescription') ? ((formData.get('metaDescription') as string) || null) : undefined;
   
   const forceSalesRaw = formData.get('forceSalesIds') as string;
   const forceSalesIds = forceSalesRaw ? JSON.parse(forceSalesRaw) : [];
@@ -340,24 +366,17 @@ export async function createProduct(formData: FormData, imageUrls: string[]) {
   const tagsRaw = formData.get('tags') as string;
   const tags = tagsRaw ? JSON.parse(tagsRaw) : [];
 
-  const providedSlug = formData.get('slug') as string;
+  const providedSlug = (formData.get('slug') as string) || '';
 
-  if (!title || !price || categoryIds.length === 0) {
+  if (!title || price <= 0 || categoryIds.length === 0) {
     return { error: "Title, price and at least one category are required." };
   }
 
-  // Generate slug
-  let uniqueSlug = providedSlug;
-  if (!uniqueSlug) {
-    let baseSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-    if (!baseSlug) baseSlug = 'produit';
-    uniqueSlug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
-  } else {
-    uniqueSlug = uniqueSlug.toLowerCase().replace(/[^a-z0-9\-]+/g, '-').replace(/(^-|-$)+/g, '');
-  }
+  // Generate guaranteed unique slug (active or trashed products)
+  const uniqueSlug = await ensureUniqueProductSlug(providedSlug || title);
 
   try {
-    const newProduct = await (prisma.product.create as any)({
+    await (prisma.product.create as any)({
       data: {
         title,
         slug: uniqueSlug,
@@ -367,6 +386,8 @@ export async function createProduct(formData: FormData, imageUrls: string[]) {
         variations: variations.length > 0 ? variations : undefined,
         shortDescription,
         description,
+        ...(metaTitle !== undefined ? { metaTitle } : {}),
+        ...(metaDescription !== undefined ? { metaDescription } : {}),
         price,
         compareAtPrice,
         stock,
@@ -395,11 +416,16 @@ export async function createProduct(formData: FormData, imageUrls: string[]) {
 
     revalidatePath('/admin/products');
     revalidatePath('/');
+    revalidatePath('/shop');
+    revalidatePath(`/product/${uniqueSlug}`);
     refreshCacheTag('products');
     refreshCacheTag(`product-${uniqueSlug}`);
     return { success: true };
   } catch (error: any) {
     console.error(error);
+    if (error?.code === 'P2002') {
+      return { error: "Un produit avec ce slug existe déjà. Veuillez choisir un autre slug." };
+    }
     return { error: error.message || "Unable to create product." };
   }
 }
@@ -415,8 +441,10 @@ export async function updateProduct(id: string, formData: FormData, imageUrls: s
   const title = formData.get('title') as string;
   const shortDescription = formData.get('shortDescription') as string;
   const description = formData.get('description') as string;
-  const price = parseFloat(formData.get('price') as string);
-  const compareAtPrice = formData.get('compareAtPrice') ? parseFloat(formData.get('compareAtPrice') as string) : undefined;
+  const price = parseNumericPrice(formData.get('price'));
+  const compareAtPriceRaw = formData.get('compareAtPrice');
+  const parsedCompareAt = compareAtPriceRaw ? parseNumericPrice(compareAtPriceRaw) : 0;
+  const compareAtPrice = compareAtPriceRaw && String(compareAtPriceRaw).trim() !== '' && parsedCompareAt > 0 ? parsedCompareAt : null;
   
   const stockRaw = formData.get('stock') as string;
   const stock = stockRaw ? parseInt(stockRaw, 10) : null;
@@ -429,6 +457,8 @@ export async function updateProduct(id: string, formData: FormData, imageUrls: s
   const isDealOfTheDay = formData.get('isDealOfTheDay') === 'on';
   const discountLabel = formData.get('discountLabel') as string || undefined;
   const gtin = formData.get('gtin') as string || null;
+  const metaTitle = formData.has('metaTitle') ? ((formData.get('metaTitle') as string) || null) : undefined;
+  const metaDescription = formData.has('metaDescription') ? ((formData.get('metaDescription') as string) || null) : undefined;
 
   const forceSalesRaw = formData.get('forceSalesIds') as string;
   const forceSalesIds = forceSalesRaw ? JSON.parse(forceSalesRaw) : [];
@@ -439,15 +469,29 @@ export async function updateProduct(id: string, formData: FormData, imageUrls: s
   const tagsRaw = formData.get('tags') as string;
   const tags = tagsRaw ? JSON.parse(tagsRaw) : [];
 
-  const providedSlug = formData.get('slug') as string;
+  const providedSlug = (formData.get('slug') as string) || '';
 
-  if (!id || !title || !price || categoryIds.length === 0) {
+  if (!id || !title || price <= 0 || categoryIds.length === 0) {
     return { error: "ID, title, price and at least one category are required." };
   }
 
-  let finalSlug = providedSlug;
+  const existingProduct = await prisma.product.findUnique({
+    where: { id },
+    select: { slug: true },
+  });
+
+  const finalSlug = providedSlug ? slugify(providedSlug) : undefined;
   if (finalSlug) {
-    finalSlug = finalSlug.toLowerCase().replace(/[^a-z0-9\-]+/g, '-').replace(/(^-|-$)+/g, '');
+    const conflictingProduct = await prisma.product.findFirst({
+      where: {
+        slug: finalSlug,
+        id: { not: id },
+      },
+      select: { id: true },
+    });
+    if (conflictingProduct) {
+      return { error: "Ce slug est déjà utilisé par un autre produit. Veuillez modifier le slug." };
+    }
   }
 
   try {
@@ -462,6 +506,8 @@ export async function updateProduct(id: string, formData: FormData, imageUrls: s
         variations: variations.length > 0 ? variations : undefined,
         shortDescription,
         description,
+        ...(metaTitle !== undefined ? { metaTitle } : {}),
+        ...(metaDescription !== undefined ? { metaDescription } : {}),
         price,
         compareAtPrice,
         stock,
@@ -488,13 +534,25 @@ export async function updateProduct(id: string, formData: FormData, imageUrls: s
         },
       }
     });
+    const effectiveSlug = finalSlug || existingProduct?.slug;
     revalidatePath('/admin/products');
     revalidatePath('/');
+    revalidatePath('/shop');
     refreshCacheTag('products');
-    refreshCacheTag(`product-${finalSlug || providedSlug}`); // Try to invalidate both if they differ, though finalSlug should be used
+    if (effectiveSlug) {
+      revalidatePath(`/product/${effectiveSlug}`);
+      refreshCacheTag(`product-${effectiveSlug}`);
+    }
+    if (existingProduct?.slug && existingProduct.slug !== effectiveSlug) {
+      revalidatePath(`/product/${existingProduct.slug}`);
+      refreshCacheTag(`product-${existingProduct.slug}`);
+    }
     return { success: true };
   } catch (error: any) {
     console.error(error);
+    if (error?.code === 'P2002') {
+      return { error: "Ce slug est déjà utilisé par un autre produit. Veuillez modifier le slug." };
+    }
     return { error: error.message || "Error updating." };
   }
 }
@@ -631,9 +689,34 @@ export async function duplicateProduct(id: string) {
   }
 }
 
-export async function quickEditProduct(id: string, data: { title: string, categoryIds: string[], slug: string, price: number, compareAtPrice: number | '', gtin: string }) {
+export async function quickEditProduct(id: string, data: { title: string, categoryIds: string[], slug: string, price: number | string, compareAtPrice: number | string | '', gtin: string }) {
   await requireAdmin();
   try {
+    const existingProduct = await prisma.product.findUnique({
+      where: { id },
+      select: { slug: true },
+    });
+
+    const normalizedSlug = data.slug ? slugify(data.slug) : existingProduct?.slug;
+    if (normalizedSlug) {
+      const conflictingProduct = await prisma.product.findFirst({
+        where: {
+          slug: normalizedSlug,
+          id: { not: id },
+        },
+        select: { id: true },
+      });
+      if (conflictingProduct) {
+        return { error: "Ce slug est déjà utilisé par un autre produit. Veuillez modifier le slug." };
+      }
+    }
+
+    const parsedPrice = parseNumericPrice(data.price);
+    const parsedCompareAt =
+      data.compareAtPrice === '' || data.compareAtPrice === null || data.compareAtPrice === undefined
+        ? null
+        : (parseNumericPrice(data.compareAtPrice) || null);
+
     await prisma.product.update({
       where: { id },
       data: {
@@ -641,19 +724,30 @@ export async function quickEditProduct(id: string, data: { title: string, catego
         categories: {
           set: data.categoryIds.map(id => ({ id }))
         },
-        slug: data.slug,
-        price: data.price,
-        compareAtPrice: data.compareAtPrice === '' ? null : data.compareAtPrice,
+        ...(normalizedSlug ? { slug: normalizedSlug } : {}),
+        price: parsedPrice,
+        compareAtPrice: parsedCompareAt,
         gtin: data.gtin === '' ? null : data.gtin,
       }
     });
     revalidatePath('/admin/products');
     revalidatePath('/');
+    revalidatePath('/shop');
     refreshCacheTag('products');
-    if (data.slug) refreshCacheTag(`product-${data.slug}`);
+    if (normalizedSlug) {
+      revalidatePath(`/product/${normalizedSlug}`);
+      refreshCacheTag(`product-${normalizedSlug}`);
+    }
+    if (existingProduct?.slug && existingProduct.slug !== normalizedSlug) {
+      revalidatePath(`/product/${existingProduct.slug}`);
+      refreshCacheTag(`product-${existingProduct.slug}`);
+    }
     return { success: true };
   } catch (error: any) {
     console.error(error);
+    if (error?.code === 'P2002') {
+      return { error: "Ce slug est déjà utilisé par un autre produit. Veuillez modifier le slug." };
+    }
     return { error: "Error during quick edit. Make sure the slug is unique." };
   }
 }
