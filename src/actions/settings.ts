@@ -72,6 +72,10 @@ export async function updateSetting(key: string, value: string) {
     });
     revalidatePath('/', 'layout');
     updateTag('settings');
+    if (key.startsWith('SMTP_') || key === 'HEADER_LOGO_IMAGE') {
+      const { clearMailConfigCache } = await import('@/lib/mailer');
+      clearMailConfigCache();
+    }
     return { success: true };
   } catch (error: any) {
     return { error: error.message };
@@ -95,6 +99,13 @@ export async function updateSettingsBatch(settingsMap: Record<string, string>) {
       await prisma.$transaction(transactions);
       revalidatePath('/', 'layout');
       updateTag('settings');
+      const touchesMailConfig = Object.keys(settingsMap).some(
+        (k) => k.startsWith('SMTP_') || k === 'HEADER_LOGO_IMAGE'
+      );
+      if (touchesMailConfig) {
+        const { clearMailConfigCache } = await import('@/lib/mailer');
+        clearMailConfigCache();
+      }
     }
     return { success: true };
   } catch (error: any) {

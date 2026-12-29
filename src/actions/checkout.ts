@@ -1,6 +1,7 @@
 'use server';
 
 import prisma from '@/lib/prisma';
+import { after } from 'next/server';
 import { getSession } from '@/lib/session';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 
@@ -286,26 +287,29 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     if (paymentMethod === 'STRIPE') {
       const stripeSecretKey = settingsMap['STRIPE_SECRET_KEY'];
       if (!stripeSecretKey || !stripeSecretKey.startsWith('sk_')) {
-        // Trigger live supervision alert (email + in-app)
-        const { sendAdminAlertEmail } = await import('@/lib/mailer');
-        const { createNotification } = await import('@/lib/notifications');
-        sendAdminAlertEmail({
-          title: "Tentative de paiement Carte (Stripe non configuré)",
-          message: `Un client (${email}) a tenté de payer une commande de ${verifiedTotal} € par Carte Bancaire, mais Stripe n'est pas encore configuré dans l'administration.`,
-          details: { Client: email, Montant: `${verifiedTotal} €`, Pays: effectiveCountry }
-        }).catch(e => console.error('[Supervision Live] Email alert error:', e));
-
-        createNotification({
-          isAdmin: true,
-          type: 'SYSTEM',
-          message: JSON.stringify({
-            key: 'gateway_not_configured',
-            gateway: 'Stripe (Carte)',
-            email,
-            amount: `${verifiedTotal} €`
-          }),
-          link: '/admin/settings/payments'
-        }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+        // Trigger live supervision alert (email + in-app) via Next.js after()
+        after(async () => {
+          const { sendAdminAlertEmail } = await import('@/lib/mailer');
+          const { createNotification } = await import('@/lib/notifications');
+          await Promise.allSettled([
+            sendAdminAlertEmail({
+              title: "Tentative de paiement Carte (Stripe non configuré)",
+              message: `Un client (${email}) a tenté de payer une commande de ${verifiedTotal} € par Carte Bancaire, mais Stripe n'est pas encore configuré dans l'administration.`,
+              details: { Client: email, Montant: `${verifiedTotal} €`, Pays: effectiveCountry }
+            }).catch(e => console.error('[Supervision Live] Email alert error:', e)),
+            createNotification({
+              isAdmin: true,
+              type: 'SYSTEM',
+              message: JSON.stringify({
+                key: 'gateway_not_configured',
+                gateway: 'Stripe (Carte)',
+                email,
+                amount: `${verifiedTotal} €`
+              }),
+              link: '/admin/settings/payments'
+            }).catch(e => console.error('[Supervision Live] Admin notif error:', e)),
+          ]);
+        });
 
         return {
           error: "payment_unavailable",
@@ -317,26 +321,29 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
       const paypalClientId = settingsMap['PAYPAL_CLIENT_ID'];
       const paypalSecret = settingsMap['PAYPAL_SECRET'];
       if (!paypalClientId || !paypalSecret) {
-        // Trigger live supervision alert (email + in-app)
-        const { sendAdminAlertEmail } = await import('@/lib/mailer');
-        const { createNotification } = await import('@/lib/notifications');
-        sendAdminAlertEmail({
-          title: "Tentative de paiement PayPal (Non configuré)",
-          message: `Un client (${email}) a tenté de payer une commande de ${verifiedTotal} € via PayPal, mais PayPal n'est pas encore configuré dans l'administration.`,
-          details: { Client: email, Montant: `${verifiedTotal} €`, Pays: effectiveCountry }
-        }).catch(e => console.error('[Supervision Live] Email alert error:', e));
-
-        createNotification({
-          isAdmin: true,
-          type: 'SYSTEM',
-          message: JSON.stringify({
-            key: 'gateway_not_configured',
-            gateway: 'PayPal',
-            email,
-            amount: `${verifiedTotal} €`
-          }),
-          link: '/admin/settings/payments'
-        }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+        // Trigger live supervision alert (email + in-app) via Next.js after()
+        after(async () => {
+          const { sendAdminAlertEmail } = await import('@/lib/mailer');
+          const { createNotification } = await import('@/lib/notifications');
+          await Promise.allSettled([
+            sendAdminAlertEmail({
+              title: "Tentative de paiement PayPal (Non configuré)",
+              message: `Un client (${email}) a tenté de payer une commande de ${verifiedTotal} € via PayPal, mais PayPal n'est pas encore configuré dans l'administration.`,
+              details: { Client: email, Montant: `${verifiedTotal} €`, Pays: effectiveCountry }
+            }).catch(e => console.error('[Supervision Live] Email alert error:', e)),
+            createNotification({
+              isAdmin: true,
+              type: 'SYSTEM',
+              message: JSON.stringify({
+                key: 'gateway_not_configured',
+                gateway: 'PayPal',
+                email,
+                amount: `${verifiedTotal} €`
+              }),
+              link: '/admin/settings/payments'
+            }).catch(e => console.error('[Supervision Live] Admin notif error:', e)),
+          ]);
+        });
 
         return {
           error: "payment_unavailable",
@@ -497,9 +504,15 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
       }
     } 
     else {
-      // BANK_TRANSFER — Finalize immediately (no online payment to confirm)
-      const { finalizeOrder } = await import('@/lib/orderFinalizer');
-      finalizeOrder(order.id).catch(e => console.error('Bank transfer finalization failed', e));
+      // BANK_TRANSFER — Finalize via Next.js after() (Vercel waitUntil guarantees completion)
+      after(async () => {
+        try {
+          const { finalizeOrder } = await import('@/lib/orderFinalizer');
+          await finalizeOrder(order.id);
+        } catch (e) {
+          console.error('Bank transfer finalization failed', e);
+        }
+      });
       
       return { success: true, orderId: order.id, redirectUrl: '/checkout/success?orderId=' + order.id };
     }

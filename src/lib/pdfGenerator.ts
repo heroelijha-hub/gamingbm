@@ -24,6 +24,9 @@ const formatPaymentMethod = (method: string) => {
   }
 };
 
+const LOGO_CACHE_TTL_MS = 10 * 60_000;
+let cachedLogo: { url: string; buffer: Buffer; fetchedAt: number } | null = null;
+
 export async function generateInvoicePDF(order: any): Promise<Buffer> {
   // Fetch store logo and name from DB
   let logoBuffer: Buffer | null = null;
@@ -38,14 +41,19 @@ export async function generateInvoicePDF(order: any): Promise<Buffer> {
 
     const logoSetting = sMap['HEADER_LOGO_IMAGE'];
     if (logoSetting && /^https?:\/\//i.test(logoSetting)) {
-      try {
-        const res = await fetch(logoSetting);
-        if (res.ok) {
-          const ab = await res.arrayBuffer();
-          logoBuffer = Buffer.from(ab);
+      if (cachedLogo && cachedLogo.url === logoSetting && Date.now() - cachedLogo.fetchedAt < LOGO_CACHE_TTL_MS) {
+        logoBuffer = cachedLogo.buffer;
+      } else {
+        try {
+          const res = await fetch(logoSetting, { signal: AbortSignal.timeout(4000) });
+          if (res.ok) {
+            const ab = await res.arrayBuffer();
+            logoBuffer = Buffer.from(ab);
+            cachedLogo = { url: logoSetting, buffer: logoBuffer, fetchedAt: Date.now() };
+          }
+        } catch (err) {
+          console.error('Failed to fetch remote logo for PDF', err);
         }
-      } catch (err) {
-        console.error('Failed to fetch remote logo for PDF', err);
       }
     }
   } catch (e) {

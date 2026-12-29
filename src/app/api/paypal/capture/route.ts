@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import prisma from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
@@ -160,10 +160,16 @@ export async function GET(request: Request) {
         data: { status: 'PAID' },
       });
 
-      // Trigger post-payment logic only once
+      // Trigger post-payment logic after redirect (Vercel waitUntil guarantees completion)
       if (updated.count === 1) {
-        const { finalizeOrder } = await import('@/lib/orderFinalizer');
-        await finalizeOrder(orderId);
+        after(async () => {
+          try {
+            const { finalizeOrder } = await import('@/lib/orderFinalizer');
+            await finalizeOrder(orderId);
+          } catch (e) {
+            console.error('[PayPal Capture] finalizeOrder failed:', e);
+          }
+        });
       }
 
       const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://www.gamingbm.com';

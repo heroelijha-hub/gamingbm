@@ -12,8 +12,30 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
-// Fetch SMTP settings from DB
-async function getTransporter() {
+interface MailConfig {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  from: string;
+  logo: string;
+  resendApiKey: string | null;
+  useResendApi: boolean;
+}
+
+const MAIL_CONFIG_TTL_MS = 30_000;
+let cachedMailConfig: { config: MailConfig; fetchedAt: number } | null = null;
+
+export function clearMailConfigCache() {
+  cachedMailConfig = null;
+}
+
+// Fetch mail settings from DB with short in-memory cache
+async function getMailConfig(bypassCache = false): Promise<MailConfig> {
+  if (!bypassCache && cachedMailConfig && Date.now() - cachedMailConfig.fetchedAt < MAIL_CONFIG_TTL_MS) {
+    return cachedMailConfig.config;
+  }
+
   const settingsDb = await prisma.setting.findMany({
     where: {
       key: {
@@ -23,44 +45,122 @@ async function getTransporter() {
   });
 
   const settings = settingsDb.reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
+  const storeName = process.env.NEXT_PUBLIC_STORE_NAME || 'Gaming BM';
+  const host = (settings.SMTP_HOST || '').trim();
+  const port = parseInt(settings.SMTP_PORT || '587', 10);
+  const user = (settings.SMTP_USER || '').trim();
+  const pass = (settings.SMTP_PASS || '').trim();
+  const defaultFromEmail = user && user.includes('@') ? user : 'info@gamingbm.com';
+  const from = settings.SMTP_FROM || `"${storeName}" <${defaultFromEmail}>`;
+  const logo = settings.HEADER_LOGO_IMAGE || '';
 
-  if (!settings.SMTP_HOST || !settings.SMTP_USER || !settings.SMTP_PASS) {
-    throw new Error('SMTP configuration is missing in the database.');
-  }
+  const isResendHost = host.toLowerCase() === 'smtp.resend.com' || !host;
+  const resendApiKey =
+    (isResendHost && pass.startsWith('re_') ? pass : null) ||
+    (isResendHost && process.env.RESEND_API_KEY?.startsWith('re_') ? process.env.RESEND_API_KEY : null);
 
-  const transporter = nodemailer.createTransport({
-    host: settings.SMTP_HOST,
-    port: parseInt(settings.SMTP_PORT || '587'),
-    secure: settings.SMTP_PORT === '465',
-    auth: {
-      user: settings.SMTP_USER,
-      pass: settings.SMTP_PASS,
-    },
-  });
+  const config: MailConfig = {
+    host,
+    port: Number.isFinite(port) ? port : 587,
+    user,
+    pass,
+    from,
+    logo,
+    resendApiKey,
+    useResendApi: Boolean(resendApiKey),
+  };
 
-  const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "Gaming BM";
-  return { transporter, from: settings.SMTP_FROM || `"${storeName}" <${settings.SMTP_USER || 'info@gamingbm.com'}>`, logo: settings.HEADER_LOGO_IMAGE };
+  cachedMailConfig = { config, fetchedAt: Date.now() };
+  return config;
 }
 
-// General email sender
+// General email sender (Resend HTTPS REST API fast path with SMTP fallback)
 export async function sendEmail({
   to,
   subject,
   html,
   attachments,
   replyTo,
+  bypassCache = false,
 }: {
   to: string;
   subject: string;
   html: string;
   attachments?: any[];
   replyTo?: string;
+  bypassCache?: boolean;
 }) {
   try {
-    const { transporter, from } = await getTransporter();
-    
+    const config = await getMailConfig(bypassCache);
+
+    if (config.useResendApi && config.resendApiKey) {
+      const recipients = Array.isArray(to)
+        ? to
+        : String(to)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+      const payload: Record<string, any> = {
+        from: config.from,
+        to: recipients,
+        subject,
+        html,
+      };
+
+      if (replyTo) {
+        payload.reply_to = replyTo;
+      }
+
+      if (attachments && attachments.length > 0) {
+        payload.attachments = attachments.map((att) => ({
+          filename: att.filename,
+          content: Buffer.isBuffer(att.content)
+            ? att.content.toString('base64')
+            : Buffer.from(att.content).toString('base64'),
+          ...(att.contentType ? { content_type: att.contentType } : {}),
+        }));
+      }
+
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        console.error(`[Mailer] Resend API error (${res.status}):`, errBody);
+        return { success: false, error: new Error(`Resend API error ${res.status}: ${errBody}`) };
+      }
+
+      const data = await res.json();
+      return { success: true, messageId: data.id };
+    }
+
+    if (!config.host || !config.user || !config.pass) {
+      throw new Error('SMTP configuration is missing in the database.');
+    }
+
+    const transporter = nodemailer.createTransport({
+      host: config.host,
+      port: config.port,
+      secure: config.port === 465,
+      auth: {
+        user: config.user,
+        pass: config.pass,
+      },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
+    });
+
     const info = await transporter.sendMail({
-      from,
+      from: config.from,
       to,
       replyTo,
       subject,
@@ -68,7 +168,6 @@ export async function sendEmail({
       attachments,
     });
 
-    // Message sent successfully
     return { success: true, messageId: info.messageId };
   } catch (error) {
     console.error("Error sending email: ", error);
@@ -90,7 +189,7 @@ const formatDate = (date: Date) => {
 // 1. Client Order Confirmation
 export async function sendClientOrderConfirmation(order: any, userEmail: string, userName: string) {
   try {
-    const { logo, from } = await getTransporter().catch(() => ({ logo: '', from: '' }));
+    const { logo, from } = await getMailConfig().catch(() => ({ logo: '', from: '' }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : '';
 
@@ -290,7 +389,7 @@ export async function sendClientOrderConfirmation(order: any, userEmail: string,
 // 2. Admin New Order Notification
 export async function sendAdminOrderNotification(order: any, adminEmail: string, customerDetails: any) {
   try {
-    const { logo } = await getTransporter().catch(() => ({ logo: '' }));
+    const { logo } = await getMailConfig().catch(() => ({ logo: '' }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : '';
 
@@ -457,7 +556,7 @@ export async function sendAdminOrderNotification(order: any, adminEmail: string,
 // 3. Client Order Status Update (Cancelled / Shipped / Delivered)
 export async function sendOrderStatusUpdate(order: any, userEmail: string, status: string) {
   try {
-    const { logo, from } = await getTransporter().catch(() => ({ logo: '', from: '' }));
+    const { logo, from } = await getMailConfig().catch(() => ({ logo: '', from: '' }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : '';
 
@@ -641,7 +740,7 @@ export async function sendOrderStatusUpdate(order: any, userEmail: string, statu
 // 4. Abandoned Cart Recovery Email
 export async function sendAbandonedCartRecoveryEmail(cart: any, userEmail: string, userName: string, checkoutUrl: string) {
   try {
-    const { logo } = await getTransporter().catch(() => ({ logo: '' }));
+    const { logo } = await getMailConfig().catch(() => ({ logo: '' }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 50px;"></div>` : '';
 
@@ -758,7 +857,7 @@ export async function sendAbandonedCartRecoveryEmail(cart: any, userEmail: strin
 // 5. Review Request Email
 export async function sendReviewRequestEmail(order: any, userEmail: string, userName: string, storeUrl: string) {
   try {
-    const { logo } = await getTransporter().catch(() => ({ logo: "" }));
+    const { logo } = await getMailConfig().catch(() => ({ logo: "" }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 50px;"></div>` : "";
 
@@ -842,7 +941,7 @@ export async function sendReviewRequestEmail(order: any, userEmail: string, user
 // 6. Admin Low Stock Alert
 export async function sendLowStockAlertEmail(productTitle: string, variationName: string | null, currentStock: number, threshold: number, adminEmail: string, storeUrl: string, productId: string) {
   try {
-    const { logo } = await getTransporter().catch(() => ({ logo: "" }));
+    const { logo } = await getMailConfig().catch(() => ({ logo: "" }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : "";
 
@@ -889,7 +988,7 @@ export async function sendLowStockAlertEmail(productTitle: string, variationName
 // 7. Admin New Chat Message Notification
 export async function sendAdminNewChatMessageEmail(guestName: string, guestEmail: string | null, messageContent: string, adminEmail: string, storeUrl: string) {
   try {
-    const { logo } = await getTransporter().catch(() => ({ logo: "" }));
+    const { logo } = await getMailConfig().catch(() => ({ logo: "" }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : "";
 
@@ -943,7 +1042,7 @@ export async function sendAdminNewChatMessageEmail(guestName: string, guestEmail
 // 8. Newsletter Welcome Email for Client
 export async function sendNewsletterWelcomeEmail(userEmail: string) {
   try {
-    const { logo, from } = await getTransporter().catch(() => ({ logo: '', from: '' }));
+    const { logo, from } = await getMailConfig().catch(() => ({ logo: '', from: '' }));
     
     const logoHtml = logo ? `<div style="text-align: left; margin-bottom: 20px;"><img src="${logo}" alt="Logo" style="max-height: 40px;"></div>` : "";
     
@@ -1010,7 +1109,10 @@ export async function sendAdminAlertEmail({
       where: { key: { in: ['CONTACT_RECEIVER_EMAIL', 'SMTP_USER'] } }
     });
     const sMap = settingsDb.reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
-    const recipient = sMap['CONTACT_RECEIVER_EMAIL'] || sMap['SMTP_USER'] || 'info@gamingbm.com';
+    const recipient =
+      sMap['CONTACT_RECEIVER_EMAIL'] ||
+      (sMap['SMTP_USER']?.includes('@') ? sMap['SMTP_USER'] : '') ||
+      'info@gamingbm.com';
 
     let detailsHtml = '';
     if (details && Object.keys(details).length > 0) {

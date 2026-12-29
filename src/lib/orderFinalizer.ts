@@ -47,53 +47,122 @@ export async function finalizeOrder(orderId: string) {
       }
     }
 
-    // 1. Recover abandoned cart
-    try {
-      await prisma.abandonedCart.updateMany({
+    // 1. Fetch only required settings (instead of the entire Setting table)
+    const settingsDb = await prisma.setting.findMany({
+      where: {
+        key: {
+          in: [
+            'CONTACT_RECEIVER_EMAIL',
+            'LOW_STOCK_THRESHOLD',
+            'currencySymbol',
+            'currencyPosition',
+            'thousandSeparator',
+            'decimalSeparator',
+            'TAX_INCLUDED_IN_PRICE',
+            'DEFAULT_VAT_RATE',
+          ],
+        },
+      },
+      select: { key: true, value: true },
+    });
+    const settingsMap = settingsDb.reduce(
+      (acc, s) => ({ ...acc, [s.key]: s.value }),
+      {} as Record<string, string>
+    );
+    const adminEmail = settingsMap['CONTACT_RECEIVER_EMAIL'] || 'info@gamingbm.com';
+    const threshold = parseInt(settingsMap['LOW_STOCK_THRESHOLD'] || '5', 10);
+    const storeUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://www.gamingbm.com';
+
+    // 2. Kick off confirmation emails immediately in parallel
+    const {
+      sendClientOrderConfirmation,
+      sendAdminOrderNotification,
+      sendLowStockAlertEmail,
+    } = await import('@/lib/mailer');
+
+    const clientEmailPromise = sendClientOrderConfirmation(
+      order,
+      userEmail,
+      customerName
+    ).then((res) => {
+      if (res && res.success === false) {
+        console.error(`[finalizeOrder] Client email failed for ${orderId}:`, res.error);
+      }
+      return res;
+    });
+
+    const adminEmailPromise = sendAdminOrderNotification(order, adminEmail, {
+      name: customerName,
+      email: userEmail,
+    }).then((res) => {
+      if (res && res.success === false) {
+        console.error(`[finalizeOrder] Admin email failed for ${orderId}:`, res.error);
+      }
+      return res;
+    });
+
+    // 3. Recover abandoned cart concurrently
+    const abandonedCartPromise = prisma.abandonedCart
+      .updateMany({
         where: { email: userEmail, status: 'ABANDONED' },
         data: {
           status: 'RECOVERED',
           recoveredOrderId: order.id,
           updatedAt: new Date(),
         },
+      })
+      .catch((e) => {
+        console.error('[finalizeOrder] Failed to mark abandoned cart as recovered', e);
       });
-    } catch (e) {
-      console.error('[finalizeOrder] Failed to mark abandoned cart as recovered', e);
-    }
 
-    // 2. Fetch settings for emails, currency, stock threshold
-    const allSettings = await prisma.setting.findMany();
-    const settingsMap = allSettings.reduce(
-      (acc, s) => ({ ...acc, [s.key]: s.value }),
-      {} as Record<string, string>
-    );
-    const adminEmail = settingsMap['CONTACT_RECEIVER_EMAIL'] || 'info@gamingbm.com';
-
-    // 3. Send emails (non-blocking)
-    try {
-      const { sendClientOrderConfirmation, sendAdminOrderNotification } = await import(
-        '@/lib/mailer'
+    // 4. In-app notification concurrently
+    const notificationPromise = (async () => {
+      const { createNotification } = await import('@/lib/notifications');
+      const { formatPriceNumber, defaultCurrencyOptions } = await import(
+        '@/lib/formatPrice'
       );
+      const currencyOptions = {
+        currencySymbol:
+          settingsMap.currencySymbol || defaultCurrencyOptions.currencySymbol,
+        currencyPosition:
+          (settingsMap.currencyPosition as any) ||
+          defaultCurrencyOptions.currencyPosition,
+        thousandSeparator:
+          settingsMap.thousandSeparator !== undefined
+            ? settingsMap.thousandSeparator
+            : defaultCurrencyOptions.thousandSeparator,
+        decimalSeparator:
+          settingsMap.decimalSeparator ||
+          defaultCurrencyOptions.decimalSeparator,
+        taxIncludedInPrice: settingsMap.TAX_INCLUDED_IN_PRICE === 'true',
+        defaultVatRate: Number(settingsMap.DEFAULT_VAT_RATE) || 20,
+      };
 
-      sendClientOrderConfirmation(order, userEmail, customerName).catch((e) =>
-        console.error('[finalizeOrder] Client email failed', e)
-      );
+      await createNotification({
+        isAdmin: true,
+        type: 'ORDER',
+        message: JSON.stringify({
+          key: 'new_order_from',
+          name: customerName,
+          amount: formatPriceNumber(order.total, currencyOptions),
+        }),
+        link: `/admin/orders/${order.id}`,
+      });
+    })().catch((e) => {
+      console.error('[finalizeOrder] Notification failed', e);
+    });
 
-      sendAdminOrderNotification(order, adminEmail, {
-        name: customerName,
-        email: userEmail,
-      }).catch((e) => console.error('[finalizeOrder] Admin email failed', e));
-    } catch (e) {
-      console.error('[finalizeOrder] Email sending setup failed', e);
-    }
+    // 5. Stock decrement inside a Prisma interactive transaction (race-condition safe)
+    // Collect low stock alerts and send them outside the DB transaction.
+    const lowStockAlerts: Array<{
+      productTitle: string;
+      variationName: string | null;
+      currentStock: number;
+      productId: string;
+    }> = [];
 
-    // 4. Stock decrement inside a Prisma interactive transaction (race-condition safe)
-    try {
-      const threshold = parseInt(settingsMap['LOW_STOCK_THRESHOLD'] || '5', 10);
-      const storeUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://www.gamingbm.com';
-      const { sendLowStockAlertEmail } = await import('@/lib/mailer');
-
-      await prisma.$transaction(async (tx) => {
+    const stockPromise = prisma
+      .$transaction(async (tx) => {
         for (const item of order.orderItems) {
           const product = await tx.product.findUnique({
             where: { id: item.productId },
@@ -134,66 +203,52 @@ export async function finalizeOrder(orderId: string) {
             });
           }
 
-          // Send low stock alert (outside transaction, non-blocking)
           if (currentStock !== null && currentStock <= threshold) {
-            sendLowStockAlertEmail(
-              product.title,
+            lowStockAlerts.push({
+              productTitle: product.title,
               variationName,
               currentStock,
-              threshold,
-              adminEmail,
-              storeUrl,
-              product.id
-            ).catch((e) =>
-              console.error('[finalizeOrder] Low stock alert failed', e)
-            );
+              productId: product.id,
+            });
           }
         }
+      })
+      .catch((stockErr) => {
+        console.error('[finalizeOrder] Failed to decrement stock', stockErr);
       });
-    } catch (stockErr) {
-      console.error(
-        '[finalizeOrder] Failed to decrement stock',
-        stockErr
-      );
-    }
 
-    // 5. In-app notification
-    try {
-      const { createNotification } = await import('@/lib/notifications');
-      const { formatPriceNumber, defaultCurrencyOptions } = await import(
-        '@/lib/formatPrice'
-      );
-      const currencyOptions = {
-        currencySymbol:
-          settingsMap.currencySymbol || defaultCurrencyOptions.currencySymbol,
-        currencyPosition:
-          (settingsMap.currencyPosition as any) ||
-          defaultCurrencyOptions.currencyPosition,
-        thousandSeparator:
-          settingsMap.thousandSeparator !== undefined
-            ? settingsMap.thousandSeparator
-            : defaultCurrencyOptions.thousandSeparator,
-        decimalSeparator:
-          settingsMap.decimalSeparator ||
-          defaultCurrencyOptions.decimalSeparator,
-        taxIncludedInPrice: settingsMap.TAX_INCLUDED_IN_PRICE === 'true',
-        defaultVatRate: Number(settingsMap.DEFAULT_VAT_RATE) || 20,
-      };
+    // Wait for stock transaction first so we can dispatch any low stock emails
+    await stockPromise;
 
-      createNotification({
-        isAdmin: true,
-        type: 'ORDER',
-        message: JSON.stringify({
-          key: 'new_order_from',
-          name: customerName,
-          amount: formatPriceNumber(order.total, currencyOptions),
-        }),
-        link: `/admin/orders/${order.id}`,
-      }).catch((e) =>
-        console.error('[finalizeOrder] Notification failed', e)
-      );
-    } catch (e) {
-      console.error('[finalizeOrder] Notification setup failed', e);
+    const lowStockPromises = lowStockAlerts.map((alert) =>
+      sendLowStockAlertEmail(
+        alert.productTitle,
+        alert.variationName,
+        alert.currentStock,
+        threshold,
+        adminEmail,
+        storeUrl,
+        alert.productId
+      ).then((res) => {
+        if (res && res.success === false) {
+          console.error(`[finalizeOrder] Low stock alert failed for ${alert.productId}:`, res.error);
+        }
+        return res;
+      })
+    );
+
+    const results = await Promise.allSettled([
+      clientEmailPromise,
+      adminEmailPromise,
+      abandonedCartPromise,
+      notificationPromise,
+      ...lowStockPromises,
+    ]);
+
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error(`[finalizeOrder] Post-order task rejected for ${orderId}:`, result.reason);
+      }
     }
   } catch (error) {
     console.error(`[finalizeOrder] Critical error for order ${orderId}:`, error);

@@ -3,6 +3,7 @@
 import prisma from '@/lib/prisma';
 import { ChatSender, ChatSessionStatus } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { requireAdmin } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 import { v2 as cloudinary } from 'cloudinary';
@@ -103,26 +104,34 @@ async function createChatMessage(sessionId: string, sender: ChatSender, content:
   // Create notification
   const { createNotification } = await import('@/lib/notifications');
   if (sender === ChatSender.CUSTOMER) {
-    // Notify Admin via Email
-    try {
-      const allSettings = await prisma.setting.findMany({
-        where: { key: { in: ['CONTACT_RECEIVER_EMAIL'] } }
-      });
-      const settingsMap = allSettings.reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
-      const adminEmail = settingsMap['CONTACT_RECEIVER_EMAIL'] || 'info@gamingbm.com';
-      const storeUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://www.gamingbm.com';
-      
-      const { sendAdminNewChatMessageEmail } = await import('@/lib/mailer');
-      sendAdminNewChatMessageEmail(
-        updatedSession.guestName || 'Visiteur',
-        updatedSession.guestEmail,
-        trimmed || (imageUrl ? '📷 [Image partagée]' : ''),
-        adminEmail,
-        storeUrl
-      ).catch(e => console.error('Chat admin email failed', e));
-    } catch (e) {
-      console.error('Failed to send chat email', e);
-    }
+    // Notify Admin via Email after response returns (Vercel waitUntil)
+    const guestName = updatedSession.guestName || 'Visiteur';
+    const guestEmail = updatedSession.guestEmail;
+    const emailMessageContent = trimmed || (imageUrl ? '📷 [Image partagée]' : '');
+    after(async () => {
+      try {
+        const allSettings = await prisma.setting.findMany({
+          where: { key: { in: ['CONTACT_RECEIVER_EMAIL'] } },
+        });
+        const settingsMap = allSettings.reduce((acc, s) => ({ ...acc, [s.key]: s.value }), {} as Record<string, string>);
+        const adminEmail = settingsMap['CONTACT_RECEIVER_EMAIL'] || 'info@gamingbm.com';
+        const storeUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://www.gamingbm.com';
+
+        const { sendAdminNewChatMessageEmail } = await import('@/lib/mailer');
+        const res = await sendAdminNewChatMessageEmail(
+          guestName,
+          guestEmail,
+          emailMessageContent,
+          adminEmail,
+          storeUrl
+        );
+        if (res && res.success === false) {
+          console.error('Chat admin email failed', res.error);
+        }
+      } catch (e) {
+        console.error('Failed to send chat email', e);
+      }
+    });
 
     // Notify Admin via push notification
     await createNotification({

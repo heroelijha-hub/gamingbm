@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath, updateTag as refreshCacheTag } from 'next/cache';
+import { after } from 'next/server';
 import { getTranslations } from 'next-intl/server';
 import prisma from '@/lib/prisma';
 import { v2 as cloudinary } from 'cloudinary';
@@ -685,15 +686,19 @@ export async function updateOrderStatus(orderId: string, status: any) {
       include: { user: true }
     });
 
-    try {
-      if (status === 'SHIPPED' || status === 'CANCELLED' || status === 'DELIVERED') {
-        const { sendOrderStatusUpdate } = await import('@/lib/mailer');
-        if (updatedOrder.user?.email) {
-          sendOrderStatusUpdate(updatedOrder, updatedOrder.user.email, status).catch(e => console.error('Status update email failed', e));
+    if ((status === 'SHIPPED' || status === 'CANCELLED' || status === 'DELIVERED') && updatedOrder.user?.email) {
+      const recipientEmail = updatedOrder.user.email;
+      after(async () => {
+        try {
+          const { sendOrderStatusUpdate } = await import('@/lib/mailer');
+          const res = await sendOrderStatusUpdate(updatedOrder, recipientEmail, status);
+          if (res && res.success === false) {
+            console.error('Status update email failed', res.error);
+          }
+        } catch (e) {
+          console.error('Status update email failed', e);
         }
-      }
-    } catch (e) {
-      console.error('Failed to setup status update email', e);
+      });
     }
 
     revalidatePath('/admin/orders');
@@ -933,9 +938,11 @@ export async function getAbandonedCarts() {
 export async function testSmtpConnection(targetEmail: string) {
   await requireAdmin();
   try {
-    const { sendEmail } = await import('@/lib/mailer');
+    const { sendEmail, clearMailConfigCache } = await import('@/lib/mailer');
+    clearMailConfigCache();
     const result = await sendEmail({
       to: targetEmail,
+      bypassCache: true,
       subject: 'Test de configuration SMTP - Gaming BM',
       html: `
         <div style="font-family: sans-serif; padding: 20px; color: #333;">
